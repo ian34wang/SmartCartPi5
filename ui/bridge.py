@@ -149,6 +149,7 @@ class Bridge:
         self._ai_busy = False
         self._ai_error: Optional[str] = None
         self._ai_touched: list = []             # 這一輪 AI 加進清單／導航過的條碼（回答下面附商品按鈕）
+        self._ai_notes: list = []               # 這一輪 AI 做過的動作（加清單、導航），回答完一起跳提示
         self._ai_seq = 0                        # 換顧客就 +1：舊的回答回來時丟掉
         self.sm = sm
         self._window_holder = window_holder
@@ -268,6 +269,7 @@ class Bridge:
         self._cart_seen = {}
         self._nav_target = None
         self._ai_messages, self._ai_busy, self._ai_error, self._ai_touched = [], False, None, []
+        self._ai_notes = []
         self._ai_seq += 1
         if self._ai_agent is not None:
             self._ai_agent.reset()
@@ -755,6 +757,9 @@ class Bridge:
                     return {"ok": False, "error": p["last_error"]}
                 bridge._ai_touched.append(barcode)
                 e = bridge._shopping_list.get(barcode)
+                # list_add 回傳畫面狀態時已經把它的提示消耗掉了（那份狀態只給模型看），這裡另外記下來
+                bridge._ai_notes.append(f"AI 已加入清單：{bridge._product_name(barcode)}×{int(quantity)}"
+                                        f"（還差 {e.remaining if e else 0} 件）")
                 return {"ok": True, "name": bridge._product_name(barcode), "remaining_in_list": e.remaining if e else 0}
 
         def start_navigation(barcode: str) -> dict:
@@ -764,7 +769,7 @@ class Bridge:
                 if p.get("last_error"):
                     return {"ok": False, "error": p["last_error"]}
                 bridge._ai_touched.append(barcode)
-                bridge._notice = f"AI 已開始導航到「{bridge._product_name(barcode)}」，到「導航」頁看路線"
+                bridge._ai_notes.append(f"AI 已開始導航到「{bridge._product_name(barcode)}」，到「導航」頁看路線")
                 return {"ok": True, "name": bridge._product_name(barcode)}
 
         return [search_products, get_shopping_status, get_promotions, add_to_shopping_list, start_navigation]
@@ -779,6 +784,7 @@ class Bridge:
                 return self._fail("AI 還在回答上一個問題")
             self._ai_messages.append({"role": "user", "text": text, "products": []})
             self._ai_busy, self._ai_error, self._ai_touched = True, None, []
+            self._ai_notes = []                   # 這一題 AI 做過的動作，回答完一起跳提示
             seq = self._ai_seq
             if self._ai_agent is None:
                 self._ai_agent = ShoppingAgent(
@@ -801,6 +807,9 @@ class Bridge:
             if seq != self._ai_seq:
                 return                                   # 這段時間換了顧客，舊回答丟掉
             self._ai_busy = False
+            if self._ai_notes:                           # 出錯也要講：可能已經加了清單才失敗
+                self._notice = "；".join(self._ai_notes)
+                self._ai_notes = []
             if err:
                 self._ai_error = err
             else:
@@ -823,6 +832,7 @@ class Bridge:
     def ai_clear(self) -> dict:
         with self._lock:
             self._ai_messages, self._ai_error, self._ai_touched = [], None, []
+            self._ai_notes = []
             self._ai_seq += 1
             self._ai_busy = False
             if self._ai_agent is not None:
@@ -913,7 +923,7 @@ class Bridge:
                     key=lambda p: p.effective_price)
                 refs = [self._promo_ref(p) for p in picks[:3]]
             else:
-                miss = "、".join(names.get(bc, bc) + (f"×{q}" if q > 1 else "") for bc, q in n.missing.items())
+                miss = "、".join(f"{names.get(bc, bc)}×{q}" for bc, q in n.missing.items())   # 差 1 件也寫 ×1
                 detail = f"還差 {miss}" + ("（都在購物清單上）" if n.planned else "")
                 refs = [self._promo_ref(products[bc]) for bc in n.missing if bc in products]
             near.append({"kind": n.promo.kind, "kind_name": promo_engine.KIND_NAMES[n.promo.kind],

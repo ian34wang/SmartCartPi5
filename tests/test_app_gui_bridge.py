@@ -551,6 +551,7 @@ check(p["cart_total"] == 90.0 and not p["cart_discounts"], "只有鮮奶：還�
 check("bundle" in near and [r["barcode"] for r in near["bundle"]["products"]] == ["CEREAL"] and near["bundle"]["saved"] == 30,
       "差一點：早餐組合還差穀片（省 $30），卡片附穀片的導航／＋清單", near.get("bundle"))
 check("threshold" in near and "再買 $210" in near["threshold"]["detail"], "差一點：滿 300 還差 $210", near.get("threshold"))
+check(near.get("bundle", {}).get("detail", "").startswith("還差 穀片×1"), "差一點：只差 1 件也寫出 ×1", near.get("bundle"))
 check("multibuy" not in near, "多件：一件都沒有、清單上也沒有 → 不算差一點")
 ev = [e["title"] for e in promos["events"]]
 check(ev[0] == "週末飲料節" and "過期的" not in ev and len(ev) == 4, "促銷活動：活動廣告在前，過期的不列", ev)
@@ -597,10 +598,13 @@ class _FakeAgent:
 
 
 def _ai_wait(b, timeout=3.0):
+    """等 AI 回答完，回傳「看到回答完」的那一份狀態（提示只出現在一份 payload 裡，再拿一次就沒了）。"""
     t0 = _t24.time()
-    while b.get_state()["promotions"]["ai"]["busy"] and _t24.time() - t0 < timeout:
+    p = b.get_state()
+    while p["promotions"]["ai"]["busy"] and _t24.time() - t0 < timeout:
         _t24.sleep(0.02)
-    return b.get_state()
+        p = b.get_state()
+    return p
 
 
 def _script(tools, text):
@@ -628,6 +632,8 @@ check(msg["role"] == "ai" and "穀片" in msg["text"] and [x["barcode"] for x in
       "回答出現；下面附 AI 動過的穀片＋回答提到的鮮奶", msg)
 check(p["nav_target"] == "CEREAL" and [i["barcode"] for i in p["shopping_list"]["items"]] == ["CEREAL"]
       and p["shopping_list"]["items"][0]["wanted"] == 2, "工具真的加進清單、開始導航", (p["nav_target"], p["shopping_list"]))
+check((p["notice"] or "") == "AI 已加入清單：穀片×2（還差 2 件）；AI 已開始導航到「穀片」，到「導航」頁看路線",
+      "AI 加清單／導航：回答完跳提示（list_add 自己的提示被工具回傳吃掉，要另外補）", p["notice"])
 
 
 def _boom(tools, text):
@@ -640,6 +646,20 @@ b24.ai_ask("壞掉")
 p = _ai_wait(b24)
 check(p["promotions"]["ai"]["error"] == "沒有設定 GEMINI_API_KEY（測試）" and not p["promotions"]["ai"]["busy"],
       "AI 出錯：顯示原因，不假裝有回答", p["promotions"]["ai"])
+check(p["notice"] is None, "沒做任何動作就出錯：不跳 AI 動作提示", p["notice"])
+
+
+def _add_then_boom(tools, text):
+    from ai.agent import AgentError
+    tools["add_to_shopping_list"]("MILK", 1)
+    raise AgentError("伺服器忙碌（測試）")
+
+
+fake.script = _add_then_boom
+b24.ai_ask("加鮮奶")
+p = _ai_wait(b24)
+check(p["promotions"]["ai"]["error"] == "伺服器忙碌（測試）" and (p["notice"] or "").startswith("AI 已加入清單：鮮奶×1"),
+      "加了清單才出錯：錯誤照樣顯示，已經加進清單的也要提示", (p["promotions"]["ai"]["error"], p["notice"]))
 p = b24.ai_clear()
 check(p["promotions"]["ai"]["messages"] == [] and fake.resets == 1, "清除對話：對話與 AI 記憶都重來")
 import os as _os  # noqa: E402
