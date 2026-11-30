@@ -545,8 +545,8 @@ check("NUTS" not in kinds, "跟過敏原衝突的不推薦", kinds)
 check("WINE" not in kinds, "超過剩餘預算（410）的不推薦", kinds)
 check("MILK" not in kinds, "已經在購物車的不推薦", kinds)
 check(all(c["can_nav"] for c in promos if c["kind"] != "discount"), "推薦的都可以導航去貨架")
-cat = {c["barcode"]: c for c in b24.get_state()["catalog"]}
-check(cat["MILK"]["in_cart"] and cat["NUTS"]["health"] and cat["SALAD"]["shelf"] == "L3", "找貨頁的商品資料齊全",
+cat = {c["barcode"]: c for c in b24.search_products("")["results"]}
+check(cat["MILK"]["cart_qty"] == 1 and cat["NUTS"]["health"] and cat["SALAD"]["shelf"] == "L3", "搜尋結果的商品資料齊全",
       cat["NUTS"])
 
 print("\n[25] 沒掃碼的重量變化要放棄：要店員刷工作證")
@@ -814,9 +814,9 @@ def _xy(cp):
 b28 = new_bridge()
 b28.db.upsert_product(Product("TEA", "綠茶", 20.0, 600.0, 30.0, shelf="R2"))
 b28.db.upsert_product(Product("OLD", "舊代碼", 20.0, 600.0, 30.0, shelf="B2"))   # 舊九宮格代碼直接寫進 DB
-cat = {c["barcode"]: c for c in b28.get_state()["catalog"]}
+cat = {c: b28.product_detail(c) for c in ("TEA", "OLD")}
 check(cat["TEA"]["shelf_text"] == "右架・右側・後段" and cat["TEA"]["route"][-1] == [1.47, 3.98] and cat["TEA"]["instruction"],
-      "找貨頁拿到中文位置、路線、說明", cat["TEA"])
+      "商品詳情拿到中文位置、路線、說明", cat["TEA"])
 check(cat["OLD"]["shelf"] == "" and cat["OLD"]["route"] == [], "不在平面圖上的代碼不顯示（不亂畫）", cat["OLD"])
 st = b28.get_state()
 check(set(st["store"]) == {"hall", "corridor", "anchor", "shelves", "slots", "markers"}, "payload 帶平面圖", list(st["store"]))
@@ -911,21 +911,21 @@ check(_xy(cp31) == {"x": -0.05, "y": 2.8, "status": "anchored"} and cp31["headin
 b31.on_anchor_seen(sv.AnchorSighting(forward_m=0.9, lateral_m=0.0, height_m=0.5, marker_id=9, marker_dir_deg=0.0))
 check(_xy(b31.get_state()["cart_pos"]) == _xy(cp31), "沒寫在 config 的標記編號不理會", b31.get_state()["cart_pos"])
 
-# 定位實測模式（app_gui --nav-only）：不用登入、不用門口，直接在管制區；不做進場的暫時對齊，看到標記才對齊
+# 直接模式（app_gui --direct）：不用登入、不用門口，直接在管制區；不做進場的暫時對齊，看到標記才對齊
 _db32 = DBManager(tempfile.mktemp(suffix=".db"))
 _db32.init_db(seed=True)
 b32 = Bridge(db=_db32, sm=CartStateMachine(db=_db32, cart=CartManager(), config=logic_config()),
              window_holder={"window": None},
              store={"markers": [{"id": 4, "name": "後走道交叉口", "x": 0.02, "y": 4.74, "up_deg": 90.0}]})
-p32 = b32.start_nav_test()
-check(p32["screen"] == "shopping" and p32["nav_only"] is True and p32["cart_pos"] == {"status": "none"} and not p32["last_error"],
-      "定位實測：直接進購物主畫面（前端切到找貨頁），還沒對齊", p32["cart_pos"])
+p32 = b32.start_direct()
+check(p32["screen"] == "shopping" and p32["direct"] is True and p32["cart_pos"] == {"status": "none"} and not p32["last_error"],
+      "直接模式：直接進購物畫面，還沒對齊", p32["cart_pos"])
 b32.on_pose(0.0, 0.0, 10.0, 1.0)
-check(b32.get_state()["cart_pos"] == {"status": "none"}, "定位實測：有里程計但還沒看到標記 → 不顯示位置（不從門口猜）")
+check(b32.get_state()["cart_pos"] == {"status": "none"}, "直接模式：有里程計但還沒看到標記 → 不顯示位置（不從門口猜）")
 b32.on_anchor_seen(sv.AnchorSighting(forward_m=1.0, lateral_m=0.0, height_m=0.52, marker_id=4, marker_dir_deg=0.0))
 cp32 = b32.get_state()["cart_pos"]
 check(_xy(cp32) == {"x": 0.02, "y": 3.74, "status": "anchored"} and cp32["heading"] == 90 and cp32["marker"]["id"] == 4,
-      "定位實測：看到 #4 → 位置、航向、最近一次用的標記", cp32)
+      "直接模式：看到 #4 → 位置、航向、最近一次用的標記", cp32)
 # 到達判定：推車離停車點 ≤ store.arrive_radius_m（0.3 m）→ 自動結束導航、跳出提示
 _db32.upsert_product(Product("TEA", "綠茶", 20.0, 600.0, 30.0, shelf="R2"))
 b32.set_nav_target("TEA")                            # 綠茶在 R2，停車點 (1.47, 3.98)
@@ -943,6 +943,22 @@ try:
     check(False, "arrive_radius_m = 0 要擋下來")
 except ValueError as exc:
     check("arrive_radius_m" in str(exc), "arrive_radius_m 要是正數", str(exc))
+
+# 直接模式全功能：刷條碼＋秤重放進車 → 結帳 → 付款 → 沒有門口偵測，按「結束這次購物」開下一輪
+b32.set_nav_target(None)
+b32.on_weight_sample(0.0)
+b32.on_hardware_barcode("TEA")
+p = b32.on_weight_sample(600.0)
+check(b32.get_state()["cart_count"] == 1, "直接模式：掃描器、秤重照常（綠茶放進車）", b32.get_state()["cart_count"])
+b32.lock_checkout()
+p = b32.confirm_payment("cash")
+check(p["screen"] == "exit_confirm" and p["direct"], "直接模式：付款後到離場畫面", p["screen"])
+_tx = _db32.list_transactions()
+check(len(_tx) == 1 and abs(_tx[0].total - 20.0) < 1e-6, "直接模式：交易紀錄照常寫入", _tx)
+p = b32.end_direct_session()
+check(p["screen"] == "shopping" and p["cart_count"] == 0 and p["direct"] and p["is_guest"] and not p["last_error"],
+      "直接模式：按「結束這次購物」→ 開新的一輪（訪客、購物車清空、直接在管制區）", {k: p.get(k) for k in ("screen", "cart_count", "last_error")})
+check(new_bridge().end_direct_session()["last_error"], "不是直接模式不能手動結束（平常由門口偵測判定離場）")
 
 b28.set_nav_target("TEA")
 b28.force_logout()
@@ -1018,7 +1034,7 @@ api_names = {n for n in dir(JsApi(new_bridge())) if not n.startswith("_")}
 check("db" not in api_names and "sm" not in api_names and "on_hardware_barcode" not in api_names,
       "沒有資料庫、狀態機、硬體入口", sorted(api_names))
 import re as _re  # noqa: E402
-html_calls = set(_re.findall(r"callApi\(\s*['\"]([a-z_]+)['\"]",
+html_calls = set(_re.findall(r"(?:callApi|apiData)\(\s*['\"]([a-z_]+)['\"]",
                              (Path(__file__).resolve().parent.parent / "ui" / "templates" / "index.html").read_text("utf-8")))
 check(html_calls <= api_names and "get_state" in api_names, "畫面呼叫的每一個方法都有", sorted(html_calls - api_names))
 
@@ -1074,6 +1090,83 @@ lc = load_landmark_config(raw)
 gp = GateParams.from_landmark_config(lc)
 check(gp.min_confirm_sec == 0.6 and gp.offsets == {"I": 1.5, "O": 0.0} and "_comment" not in lc,
       "確認時間 T_c 與偏移都讀得到", (gp.min_confirm_sec, gp.offsets))
+
+print("\n[36] 購物清單：只有「加進清單之後」才放進車的會消掉（core/shopping/shopping_list.py）")
+from core.shopping.shopping_list import ShoppingList  # noqa: E402
+L = ShoppingList()
+L.add("A", 2)
+done = L.on_cart_change({}, {"A": 1})
+check(L.get("A").remaining == 1 and done == [], "清單 A×2，放進 1 件 → 還差 1")
+done = L.on_cart_change({"A": 1}, {"A": 3})
+check(L.get("A").fulfilled == 2 and L.get("A").done and done == ["A"], "再放 2 件：補齊（多的不會超過想買的）", L.get("A"))
+L.add("A", 1)
+check(L.get("A").remaining == 1, "車裡已經有 3 件，之後再加 1 件進清單 → 新的需求，不會被抵掉", L.get("A"))
+L.on_cart_change({"A": 3}, {"A": 2})
+check(L.get("A").fulfilled == 2, "拿出 1 件（車裡還有 2 件 ≥ 已抵的 2 件）→ 已抵的不變", L.get("A"))
+L.on_cart_change({"A": 2}, {"A": 1})
+check(L.get("A").fulfilled == 1 and L.get("A").remaining == 2, "再拿出 1 件（車裡只剩 1 件）→ 清單恢復", L.get("A"))
+L.set_wanted("A", 1)
+check(L.get("A").done, "想買的改成 1 件 → 已抵的 1 件就夠了")
+L.add("B", 1)
+check([e.barcode for e in L.entries()] == ["B", "A"], "還差的排前面、放齊的排最後")
+check(L.clear_done() == 1 and len(L) == 1, "清掉放齊的")
+L.set_wanted("B", 0)
+check(len(L) == 0, "件數改成 0 = 刪掉")
+
+b36 = new_bridge()
+b36.db.upsert_product(Product("MILK", "鮮奶", 90.0, 950.0, 50.0, shelf="L2"))
+b36.db.upsert_product(Product("TEA", "綠茶", 20.0, 600.0, 30.0, shelf="R2", tags=["咖啡因"]))
+to_shopping(b36)
+b36.on_weight_sample(0.0)
+b36.on_hardware_barcode("MILK")
+b36.on_weight_sample(950.0)                          # 先放進車 1 瓶鮮奶
+p = b36.list_add("MILK")                             # 之後才加進清單
+it = p["shopping_list"]["items"][0]
+check(it["wanted"] == 1 and it["fulfilled"] == 0 and it["remaining"] == 1 and it["cart_qty"] == 1,
+      "Bridge：車裡本來就有的不會抵掉剛加進清單的", it)
+check(p["notice"] and "已加入清單" in p["notice"], "加入清單有提示", p["notice"])
+b36.on_hardware_barcode("MILK")
+b36.on_weight_sample(1900.0)                         # 加進清單之後再放 1 瓶
+p = b36.get_state()
+it = p["shopping_list"]["items"][0]
+check(it["done"] and it["fulfilled"] == 1 and p["shopping_list"]["remaining_qty"] == 0, "Bridge：之後放進車的才消掉", it)
+check(p["notice"] and "全部放進購物車" in p["notice"], "清單那項放齊有提示", p["notice"])
+b36.on_weight_sample(950.0)
+b36.on_hardware_barcode("MILK")                      # 拿出 1 瓶（車裡還有 1 瓶）
+b36.on_weight_sample(950.0)
+it = b36.get_state()["shopping_list"]["items"][0]
+check(it["done"] and it["cart_qty"] == 1, "拿出 1 瓶但車裡還有 1 瓶：清單那項還是放齊", it)
+b36.on_weight_sample(0.0)
+b36.on_hardware_barcode("MILK")                      # 再拿出 1 瓶（車空了）
+b36.on_weight_sample(0.0)
+it = b36.get_state()["shopping_list"]["items"][0]
+check(not it["done"] and it["remaining"] == 1 and it["cart_qty"] == 0, "車空了：清單那項恢復成還差 1 瓶", it)
+p = b36.list_add("TEA", 3)
+p = b36.list_set_qty("TEA", 2)
+sl = p["shopping_list"]
+check([i["barcode"] for i in sl["items"]] == ["MILK", "TEA"] and sl["remaining_qty"] == 3
+      and abs(sl["remaining_cost"] - (90 + 2 * 20)) < 1e-6, "清單：件數、還差幾件、還要多少錢", sl)
+check(sl["items"][1]["spot"] == [1.47, 3.98] and sl["items"][1]["can_nav"], "清單項目帶停車點（地圖上畫白點）", sl["items"][1])
+check(b36.list_add("NOPE")["last_error"], "查無商品不能加進清單")
+check(b36.list_set_qty("NOPE", 2)["last_error"], "不在清單上的不能改件數")
+r = b36.search_products("綠")
+check([x["barcode"] for x in r["results"]] == ["TEA"] and r["results"][0]["in_list"] == 2, "搜尋：名稱關鍵字、帶清單還差幾件", r)
+check([x["barcode"] for x in b36.search_products("咖啡因")["results"]] == ["TEA"], "搜尋：成分標籤也搜得到")
+check([x["barcode"] for x in b36.search_products("綠茶 咖啡因")["results"]] == ["TEA"], "搜尋：多個關鍵字要全部符合")
+check(b36.search_products("綠茶 牛奶")["results"] == [], "搜尋：有一個關鍵字對不上就不列")
+check([x["barcode"] for x in b36.search_products("", "L")["results"]] == ["MILK"], "搜尋：只看左架")
+check([x["id"] for x in r["scopes"]] == ["", "L", "R", "sale"], "搜尋範圍：全部／左架／右架／特價", r["scopes"])
+check("4710018001234" in [x["barcode"] for x in b36.search_products("4710018")["results"]], "搜尋：條碼也搜得到")
+d = b36.product_detail("TEA")
+check(d["list"] == {"wanted": 2, "fulfilled": 0, "remaining": 2} and d["tags"] == ["咖啡因"] and d["weight_g"] == 600,
+      "商品詳情：清單件數、標籤、重量", d)
+check("error" in b36.product_detail("NOPE"), "查無商品的詳情回錯誤")
+p = b36.set_nav_target("TEA")
+check(p["nav"]["name"] == "綠茶" and p["nav"]["route"] and p["nav"]["instruction"], "導航中：payload.nav 帶名稱、路線、說明", p["nav"])
+p = b36.list_remove("TEA")
+check(p["nav"] is None and [i["barcode"] for i in p["shopping_list"]["items"]] == ["MILK"], "從清單刪掉正在導航的商品：導航跟著結束")
+b36.force_logout()
+check(b36.get_state()["shopping_list"]["items"] == [], "登出：清單清空")
 
 # ======================================================================
 print("\n" + "=" * 60)

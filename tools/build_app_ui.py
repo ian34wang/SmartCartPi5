@@ -43,6 +43,8 @@ SCREENS = [
     ("Religion.dc.html", "religion"),
     ("Budget.dc.html", "budget"),
     ("Shopping.dc.html", "shopping"),
+    # 2026-11-30：搜尋頁（全庫）沒有自己的設計稿，借用找貨頁的樣式（搜尋列、區塊標題、底部導覽）
+    ("Navigation.dc.html", "search"),
     ("Navigation.dc.html", "navigation"),
     ("Promotions.dc.html", "promotions"),
     ("Profile.dc.html", "profile"),
@@ -296,6 +298,19 @@ def patch_shopping(body):
     )
     body = body.replace("<span>52% 已使用</span>", '<span id="f-progress-pct"></span>')
     body = body.replace("<span>購物車 = 3 件</span>", '<span id="f-cart-count-line"></span>')
+    # 2026-11-30：購物頁 = 掃碼 + 購物清單 + 購物車內，右下角結帳鈕（確認後鎖定結帳）
+    body = must_replace(body, '<div class="section" style="flex:1; min-height:0; overflow:hidden;">\n    <div class="section-title">已選商品清單</div>',
+                        '<div class="section">\n'
+                        '    <div class="section-title">購物清單<span class="title-sub" id="f-list-summary"></span></div>\n'
+                        '    <div id="f-list-items"></div>\n'
+                        '    <div class="list-actions">'
+                        '<button class="act-btn" onclick="APP.callApi(\'list_clear_done\')">清掉已放齊的</button>'
+                        '<button class="act-btn" onclick="APP.showTab(\'search\')">＋ 從搜尋加入</button></div>\n'
+                        '  </div>\n'
+                        '  <div class="section">\n    <div class="section-title">購物車內</div>')
+    body = must_replace(body, '<div class="bottomnav">',
+                        '<div class="checkout-bar"><span id="f-checkout-sum"></span>'
+                        '<button class="checkout-btn" onclick="APP.askCheckout()">結帳 →</button></div>\n<div class="bottomnav">')
 
     # 感測器狀態文字改成有 id 的空容器，交給 render() 依真實 payload 填——設計
     # 稿裡是寫死的「感測器正常」，實機上不管有沒有秤重資料都顯示正常，會蓋掉
@@ -336,19 +351,15 @@ def patch_shopping(body):
 
 
 def patch_navigation(body):
-    body = body.replace(
-        '<button class="close-btn">✕ 關閉導航</button>',
-        '<button class="close-btn" onclick="APP.showTab(\'shopping\')">✕ 關閉導航</button>',
-    )
-    # 2026-11-23：從靜態 mockup 改成真的——店面平面圖（core/store/layout.py：入口長廊、定位點、
-    # 三座貨架，商品的 shelf 欄位是「貨架代號 + 角落」）。觸控螢幕沒有
-    # 鍵盤，所以不用打字搜尋，改成點商品名稱；路徑指引與地圖由 render() 依 payload.catalog 畫。
-    body = replace_balanced_div(body, '<div class="search-input">',
-                                '<div class="search-input" style="color:#1a1a1a;">點下面的商品名稱，地圖會畫出路線</div>')
+    # 2026-11-30：導航只從搜尋頁／清單的「導航」按鈕啟動；這一頁顯示「正在導航到 ○○」與取消鈕。
+    # 店面平面圖（core/store/layout.py）、路線、說明文字由 render() 依 payload.nav 畫。
+    body = replace_balanced_div(body, '<div class="searchbar">',
+                                '<div class="searchbar">\n  <div class="nav-title" id="f-nav-title"></div>\n'
+                                '  <button class="close-btn" id="f-nav-cancel" onclick="APP.cancelNav()">✕ 取消導航</button>\n</div>')
     body = replace_balanced_div(
         body, '<div class="section">',
         '<div class="section">\n  <div class="section-title">目前導航路徑指引</div>\n'
-        '  <div id="f-nav-info"></div>\n  <div id="f-nav-list" class="nav-list"></div>\n'
+        '  <div id="f-nav-info"></div>\n'
         '  <div class="nav-pos"><span id="f-nav-pos"></span>'
         '<button class="nav-anchor-btn" onclick="APP.callApi(\'anchor_here\')">我在定位點</button></div>\n</div>')
     body = must_replace(body, "賣場平面圖（最短路徑）", "賣場平面圖")
@@ -452,6 +463,9 @@ def patch_checkout(body):
         '<button class="btn-primary">確認付款，推車直接離場</button>',
         '<button class="btn-primary" onclick="APP.confirmPayment()">確認付款，推車直接離場</button>',
     )
+    # 2026-11-30：結帳頁是鎖定狀態，不給導覽列（以前可以從這裡跳去別的分頁，購物車還鎖著，刷條碼一直被拒）。
+    # 要回去只能按「返回繼續選購」（狀態機解除鎖定）。
+    body = replace_balanced_div(body, '<div class="bottomnav">', '')
     body = patch_nth_open_tags(
         body,
         r'<div class="navitem( active)?( nav-badge)?">',
@@ -476,7 +490,10 @@ def patch_exit_confirm(body):
     body = must_replace(
         body,
         '<button class="btn-dashed">取消本次結帳／需要協助</button>',
-        '<button class="btn-dashed" onclick="APP.callApi(\'request_assistance\',\'exit_confirm\')">取消本次結帳／需要協助</button>',
+        '<button class="btn-dashed" onclick="APP.callApi(\'request_assistance\',\'exit_confirm\')">取消本次結帳／需要協助</button>'
+        # 2026-11-30：直接模式（--direct）沒有門口 BLE 判定離場，顧客自己按結束、開下一輪
+        '\n    <button class="btn-dashed" id="f-direct-end" onclick="APP.callApi(\'end_direct_session\')">'
+        '結束這次購物（直接模式沒有門口偵測）</button>',
     )
     return body
 
@@ -507,6 +524,58 @@ def patch_profile(body):
     return body
 
 
+# ----------------------------------------------------------------------
+# 2026-11-30：底部導覽 5 格（搜尋、導航、購物、優惠、我的），所有分頁共用同一份。
+# 購物清單跟掃碼、購物車放在「購物」裡；結帳是購物頁右下角的按鈕（確認後鎖定，結帳頁沒有導覽列）。
+# ----------------------------------------------------------------------
+_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>'
+TABS = [
+    ("search", "搜尋", '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/>'),
+    ("navigation", "導航", '<path d="M12 22s7-7.58 7-12a7 7 0 1 0-14 0c0 4.42 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/>'),
+    ("shopping", "購物", '<circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>'
+                        '<path d="M3 4h2l2.2 11.2a2 2 0 0 0 2 1.6h7.6a2 2 0 0 0 2-1.6L21 8H6"/>'),
+    ("promotions", "優惠", '<path d="M20.59 13.41 12 22 2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/>'
+                          '<circle cx="7" cy="7" r="1.4" fill="currentColor" stroke="none"/>'),
+    ("profile", "我的", '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>'),
+]
+BOTTOMNAV = ('<div class="bottomnav">\n' + "".join(
+    f'  <div class="navitem" data-tab="{tid}">{_ICON.format(icon)}{label}</div>\n' for tid, label, icon in TABS)
+    + '</div>')
+
+
+def standard_bottomnav(body):
+    if '<div class="bottomnav">' not in body:
+        return body
+    return replace_balanced_div(body, '<div class="bottomnav">', BOTTOMNAV)
+
+
+def take_balanced_div(html, start_marker):
+    start = html.find(start_marker)
+    if start == -1:
+        raise ValueError(f"take_balanced_div: 找不到起始標記 {start_marker!r}")
+    rest = remove_balanced_div(html[start:], start_marker)
+    return html[start:len(html) - len(rest)]
+
+
+def patch_search(body):
+    """搜尋頁：全庫搜尋（名稱、條碼、貨架、成分標籤），結果可以加入清單、看詳情、導航。"""
+    inner = (
+        '<div class="searchbar">\n'
+        '  <div class="search-input"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#777" '
+        'stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>'
+        '<input id="f-search-q" type="text" inputmode="none" placeholder="商品名稱、條碼、成分" autocomplete="off"></div>\n'
+        '  <button class="close-btn" onclick="APP.toggleKbd()">注音</button>\n'
+        '  <button class="close-btn" onclick="APP.searchClear()">清除</button>\n'
+        '</div>\n'
+        '<div class="scope-row" id="f-search-scopes"></div>\n'
+        '<div class="result-meta" id="f-search-meta"></div>\n'
+        '<div class="result-list" id="f-search-results"></div>\n'
+        # 2026-11-30：注音鍵盤（大千排列）＋第三方 JSZhuyin 選字（ui/templates/vendor/jszhuyin，MIT，離線）。
+        # Pi 系統的螢幕鍵盤（Squeekboard）沒有注音。
+        '<div class="kbd" id="f-kbd" hidden></div>\n')
+    return take_balanced_div(body, '<div class="sysbar">') + "\n" + inner + BOTTOMNAV
+
+
 PATCHERS = {
     "main": patch_main,
     "login": patch_login,
@@ -516,6 +585,7 @@ PATCHERS = {
     "religion": patch_religion,
     "budget": patch_budget,
     "shopping": patch_shopping,
+    "search": patch_search,
     "navigation": patch_navigation,
     "promotions": patch_promotions,
     "profile": patch_profile,
@@ -530,7 +600,7 @@ def main():
     all_html = []
     for fname, sid in SCREENS:
         style, body = extract(fname)
-        body = PATCHERS[sid](body)
+        body = standard_bottomnav(PATCHERS[sid](body))
         all_css.append(scope_css(style, sid))
         all_html.append(f'<div class="screen" id="screen-{sid}">\n{body}\n</div>')
 
@@ -594,10 +664,73 @@ TEMPLATE = r"""<!doctype html>
   .item-sub.warn { color:#a15c00; font-weight:700; }
   .price-old { text-decoration:line-through; color:#999; margin-right:6px; font-size:15px; }
   .over-budget { background:#1a1a1a !important; }
-  #screen-navigation .nav-list { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; max-height:170px; overflow:auto; }
-  #screen-navigation .nav-chip { border:2px solid #1a1a1a; border-radius:18px; padding:8px 14px; font-size:18px; background:#fff; }
-  #screen-navigation .nav-chip.selected { background:#1a1a1a; color:#fff; }
-  #screen-navigation .nav-chip.warn { border-style:dashed; }
+  #screen-navigation .nav-title { flex:1; font-size:24px; font-weight:700; }
+  #screen-navigation .nav-title.idle { font-weight:400; color:#777; font-size:20px; }
+  #screen-navigation .close-btn[hidden] { display:none; }
+
+  /* 搜尋頁、購物清單、商品詳情（2026-11-30） */
+  #f-search-q { flex:1; min-width:0; border:none; outline:none; background:transparent; font:inherit; font-size:20px; color:#1a1a1a; }
+  .scope-row { display:flex; gap:8px; padding:12px 22px 4px; flex-wrap:wrap; }
+  .scope-chip { border:2px solid #1a1a1a; border-radius:18px; padding:6px 16px; font-size:18px; background:#fff; }
+  .scope-chip.selected { background:#1a1a1a; color:#fff; }
+  .result-meta { padding:6px 22px; font-size:16px; color:#777; }
+  .result-list { flex:1; min-height:0; overflow-y:auto; padding:0 22px 12px; }
+  .prod-row { display:flex; align-items:center; gap:10px; padding:12px 0; border-bottom:1px dashed #bbb; }
+  .prod-row.done { opacity:0.55; }
+  .prod-main { flex:1; min-width:0; }
+  .prod-name { font-size:22px; font-weight:700; }
+  .prod-sub { font-size:16px; color:#555; margin-top:3px; }
+  .prod-tag { display:inline-block; font-size:14px; border:1.5px solid #1a1a1a; border-radius:10px; padding:0 8px; margin-left:6px;
+              font-weight:400; vertical-align:middle; }
+  .prod-actions { display:flex; gap:8px; align-items:center; }
+  .act-btn { border:2px solid #1a1a1a; border-radius:8px; background:#fff; font-family:inherit; font-size:18px;
+             padding:8px 12px; white-space:nowrap; }
+  .act-btn.primary { background:#1a1a1a; color:#fff; }
+  .act-btn:active { opacity:0.7; }
+  .qty-box { display:flex; align-items:center; gap:6px; }
+  .qty-box .qty-btn { width:40px; height:40px; border:2px solid #1a1a1a; border-radius:20px; background:#fff;
+                      font-size:22px; line-height:1; font-family:inherit; }
+  .qty-box .qty-num { min-width:30px; text-align:center; font-size:22px; font-weight:700; }
+  #screen-shopping .scroll-body { overflow-y:auto !important; }
+  .kbd { display:grid; grid-template-columns:repeat(11, 1fr); gap:5px; padding:8px 10px 10px; border-top:2px dashed #1a1a1a;
+         background:#f1efe9; }
+  .kbd-cands { grid-column:1 / -1; display:flex; gap:6px; align-items:center; overflow-x:auto; min-height:52px; white-space:nowrap; }
+  .kbd-comp { font-size:22px; color:#777; padding:0 6px; border-bottom:2px solid #777; }
+  .kbd-cand { border:none; background:transparent; font-family:inherit; font-size:26px; padding:4px 10px; color:#1a1a1a; }
+  .kbd-cand:first-of-type { font-weight:700; }
+  .kbd-cand:active { background:#1a1a1a; color:#fff; }
+  .kbd[hidden] { display:none; }
+  .kbd-key { height:58px; border:2px solid #1a1a1a; border-radius:8px; background:#fff; font-family:inherit; font-size:26px;
+             padding:0; color:#1a1a1a; }
+  .kbd-key:active { background:#1a1a1a; color:#fff; }
+  .kbd-key.fn { font-size:20px; background:#e4e1d9; }
+  .kbd-key.ok { background:#1a1a1a; color:#fff; font-size:20px; }
+  .kbd-key.span2 { grid-column:span 2; } .kbd-key.span3 { grid-column:span 3; } .kbd-key.span4 { grid-column:span 4; }
+  .title-sub { font-size:17px; font-weight:400; color:#777; margin-left:10px; }
+  .list-actions { display:flex; gap:10px; justify-content:flex-end; margin-top:10px; }
+  .checkout-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 22px;
+                  border-top:2px dashed #1a1a1a; font-size:20px; background:#fdfcf9; }
+  .checkout-btn { border:none; border-radius:10px; background:#1a1a1a; color:#fff; font-family:inherit; font-size:24px;
+                  font-weight:700; padding:12px 30px; }
+  .checkout-btn:active { opacity:0.7; }
+  #f-confirm { position:absolute; inset:0; z-index:99991; background:rgba(0,0,0,0.45); display:flex; align-items:center;
+               justify-content:center; }
+  #f-confirm[hidden] { display:none; }
+  #f-confirm .confirm-card { width:84%; background:#fdfcf9; border:3px solid #1a1a1a; border-radius:14px; padding:24px;
+                             font-family:inherit; }
+  #f-confirm .confirm-title { font-size:28px; font-weight:700; margin-bottom:12px; }
+  #f-confirm .confirm-text { font-size:19px; line-height:1.6; }
+  #f-confirm .confirm-actions { display:flex; gap:12px; justify-content:flex-end; margin-top:20px; }
+  #f-confirm .act-btn { font-size:22px; padding:10px 22px; }
+  .empty-hint { color:#999; padding:24px 0; font-size:18px; text-align:center; line-height:1.6; }
+  #f-detail { position:absolute; inset:0; z-index:99990; background:rgba(0,0,0,0.45); display:flex; align-items:flex-end; }
+  #f-detail[hidden] { display:none; }
+  #f-detail .detail-card { width:100%; max-height:80%; overflow-y:auto; background:#fdfcf9; border-top:3px solid #1a1a1a;
+                           border-radius:16px 16px 0 0; padding:20px 24px 28px; font-family:inherit; }
+  #f-detail .detail-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  #f-detail .detail-title { font-size:28px; font-weight:700; }
+  #f-detail .detail-line { font-size:19px; margin:8px 0; }
+  #f-detail .detail-actions { display:flex; gap:12px; align-items:center; margin-top:18px; flex-wrap:wrap; }
   #screen-navigation .map-box { display:block !important; padding:4px; min-height:0; }
   #screen-navigation .map-box svg { width:100%; height:100%; display:block; }
   #screen-navigation .nav-instruction { font-size:24px !important; }
@@ -645,9 +778,9 @@ TEMPLATE = r"""<!doctype html>
      ------------------------------------------------------------------ */
   html, body { width:100%; height:100%; max-width:720px; }
   .screen { width:100% !important; height:100% !important; }
-  /* 定位實測模式（app_gui --nav-only）：只留找貨頁，沒有「關閉導航」 */
-  body.nav-only #screen-navigation .close-btn,
-  body.nav-only #screen-navigation .bottomnav { display: none !important; }
+  /* 直接模式（app_gui --direct）：沒有門口偵測，離場畫面多一顆「結束這次購物」 */
+  body:not(.direct-mode) #f-direct-end { display: none !important; }
+  #f-direct-end { margin-top: 14px; }
 </style>
 </head>
 <body>
@@ -655,6 +788,11 @@ TEMPLATE = r"""<!doctype html>
 <div id="f-global-error" hidden></div>
 <div id="f-toast"></div>
 <div id="f-assist-banner" hidden></div>
+<div id="f-confirm" hidden onclick="if (event.target === this) APP.closeConfirm()"><div class="confirm-card">
+  <div class="confirm-title" id="f-confirm-title"></div><div class="confirm-text" id="f-confirm-text"></div>
+  <div class="confirm-actions"><button class="act-btn" onclick="APP.closeConfirm()">取消</button>
+  <button class="act-btn primary" id="f-confirm-ok"></button></div></div></div>
+<div id="f-detail" hidden onclick="if (event.target === this) APP.closeDetail()"><div class="detail-card" id="f-detail-card"></div></div>
 <div id="app-toolbar">
   <!-- 原本這兩顆用的是 emoji（🛠）。Pi OS 預設沒有裝彩色 emoji 字型，實機上
        會變成一個看不懂的豆腐方框，找不到開發面板在哪——改用純文字標籤。 -->
@@ -692,12 +830,17 @@ TEMPLATE = r"""<!doctype html>
   <div class="state-dump" id="dev-state-dump"></div>
 </div>
 
+<!-- 第三方：JSZhuyin 注音選字引擎（MIT，ui/templates/vendor/jszhuyin/README.md） -->
+<script src="vendor/jszhuyin/jszhuyin_data_pack.js"></script>
+<script src="vendor/jszhuyin/bopomofo_encoder.js"></script>
+<script src="vendor/jszhuyin/storage.js"></script>
+<script src="vendor/jszhuyin/jszhuyin.js"></script>
+<script src="vendor/jszhuyin/jszhuyin_data.js"></script>
 <script>
 (function () {
   "use strict";
 
-  var SHOPPING_FAMILY = ["shopping", "navigation", "promotions", "profile"];
-  var NAV_TABS = ["shopping", "navigation", "promotions", "profile", "checkout"];
+  var SHOPPING_FAMILY = ["search", "navigation", "shopping", "promotions", "profile"];
   var currentTab = "shopping";
   var lastState = null;
   var toastTimer = null;
@@ -718,9 +861,9 @@ TEMPLATE = r"""<!doctype html>
   }
 
   function showTab(id) {
-    if (id === "checkout") { callApi("lock_checkout"); return; }
     currentTab = id;
     showScreen(id);
+    if (id === "search") runSearch();      // 每次進搜尋頁都重查（車內、清單件數可能變了）
   }
 
   function toast(msg) {
@@ -914,41 +1057,295 @@ TEMPLATE = r"""<!doctype html>
     return out.join("");
   }
   function renderNav(payload) {
-    if (payload.nav_target !== undefined) navTarget = payload.nav_target;   // 後端是準（登出、重置會清掉）
+    var nav = payload.nav || null;               // 後端是準（到達、取消、登出都會清掉）
+    navTarget = nav ? nav.barcode : null;
+    var title = document.getElementById("f-nav-title");
+    var cancel = document.getElementById("f-nav-cancel");
     var info = document.getElementById("f-nav-info");
-    var list = document.getElementById("f-nav-list");
     var map = document.getElementById("f-nav-map");
-    if (!info || !list || !map || !payload.store) return;
-    var cat = payload.catalog || [];
-    var located = cat.filter(function (p) { return p.shelf; });
-    var target = null;
-    located.forEach(function (p) { if (p.barcode === navTarget) target = p; });
-    if (target) {
-      info.innerHTML =
-        '<div class="nav-line">目標商品 → ' + esc(target.name) + "　" + money(target.price) + '</div>' +
-        '<div class="nav-line">商品位置 → ' + esc(target.shelf_text) + "（" + esc(target.shelf) + "）" +
-        (target.in_cart ? "（已在購物車）" : "") + '</div>' +
-        '<div class="nav-instruction">' + esc(target.instruction) + '</div>' +
-        '<div class="muted">到停車點附近會自動結束；再點一次商品名稱可取消導航</div>' +
-        (target.health ? '<div class="health-warn">⚠ 健康護照：' + esc(target.health) + '</div>' : "");
-    } else {
-      info.innerHTML = '<div class="muted">' + (located.length ? "點下面的商品名稱，地圖會畫出從門口過去的路線" :
-        "商品還沒設定貨架位置（python3 -m tools.product_admin meta &lt;條碼&gt;）") + '</div>';
+    if (title) {
+      title.textContent = nav ? "正在導航到 " + nav.name : "目前沒有導航";
+      title.classList.toggle("idle", !nav);
     }
-    list.innerHTML = located.map(function (p) {
-      var cls = "nav-chip" + (p.barcode === navTarget ? " selected" : "") + (p.health ? " warn" : "");
-      return '<div class="' + cls + '" onclick="APP.navTo(\'' + esc(p.barcode) + '\')">' +
-        (p.health ? "⚠ " : "") + esc(p.name) + " · " + esc(p.shelf_text) + '</div>';
-    }).join("");
-    map.innerHTML = mapSvg(payload.store, located, target);
+    if (cancel) cancel.hidden = !nav;
+    if (!info || !map || !payload.store) return;
+    if (nav) {
+      info.innerHTML =
+        '<div class="nav-line">商品位置 → ' + esc(nav.shelf_text) + "（" + esc(nav.shelf) + "）　" + money(nav.price) +
+        (nav.cart_qty ? "（車內已有 " + nav.cart_qty + " 件）" : "") + '</div>' +
+        '<div class="nav-instruction">' + esc(nav.instruction) + '</div>' +
+        (nav.health ? '<div class="health-warn">⚠ 健康護照：' + esc(nav.health) + '</div>' : "") +
+        '<div class="muted">推到停車點附近會自動結束導航；要換商品就回搜尋或清單按「導航」</div>';
+    } else {
+      info.innerHTML = '<div class="muted">在「搜尋」或「清單」的商品按「導航」，這裡會畫出從推車到貨架的路線。' +
+        '地圖上的白點是清單上還沒拿的商品。</div>';
+    }
+    // 地圖上標出清單上還沒拿齊的商品（白點，數字 = 同一個位置幾項）與導航目標（★）
+    var located = ((payload.shopping_list || {}).items || []).filter(function (p) { return !p.done && p.spot; });
+    if (nav && nav.spot && !located.some(function (p) { return p.shelf === nav.shelf; })) located.push(nav);
+    map.innerHTML = mapSvg(payload.store, located, nav);
     setPos(payload.cart_pos);
   }
   function navTo(barcode) {
-    if (barcode && barcode === navTarget) barcode = "";   // 再點一次同一個商品 = 取消導航
-    navTarget = barcode || null;
-    if (lastState) { lastState.nav_target = navTarget; renderNav(lastState); }
+    // 搜尋頁／清單／優惠卡片的「導航」按鈕：跳到導航頁並開始導航（取消在導航頁）
+    closeDetail();
     showTab("navigation");
-    callApi("set_nav_target", barcode);   // 後端記住目標（空字串 = 取消），推車位置推送時附上從目前位置過去的路線
+    callApi("set_nav_target", barcode);
+  }
+  function cancelNav() { callApi("set_nav_target", ""); }
+
+  // ------------------------------------------------------------------
+  // 搜尋頁（全庫）：search_products 回傳的是搜尋結果，不是畫面狀態，所以用 apiData 不走 render()
+  function apiData(name) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api[name]) return Promise.resolve(null);
+    return window.pywebview.api[name].apply(null, args).catch(function (err) {
+      console.error(err);
+      toast("發生錯誤：" + err);
+      return null;
+    });
+  }
+  var searchScope = "", searchTimer = null, searchSeq = 0;
+  function priceHtml(p) {
+    return (p.list_price > p.price + 0.005 ? '<span class="price-old">' + money(p.list_price) + '</span>' : "") + money(p.price);
+  }
+  function runSearch() {
+    var q = document.getElementById("f-search-q");
+    var seq = ++searchSeq;
+    apiData("search_products", q ? q.value : "", searchScope).then(function (res) {
+      if (res && seq === searchSeq) renderSearch(res);     // 打字很快時只畫最後一次的結果
+    });
+  }
+  function scheduleSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); }
+  function searchClear() {
+    var q = document.getElementById("f-search-q");
+    if (jz && jzComp) jz.handleKey("Escape");      // 拼到一半的注音也清掉
+    if (q) q.value = "";
+    searchScope = "";
+    runSearch();
+  }
+  function setScope(id) { searchScope = id; runSearch(); }
+  function renderSearch(res) {
+    var scopes = document.getElementById("f-search-scopes");
+    if (scopes) scopes.innerHTML = (res.scopes || []).map(function (sc) {
+      return '<div class="scope-chip' + (sc.id === searchScope ? " selected" : "") + '" onclick="APP.setScope(\'' +
+        esc(sc.id) + '\')">' + esc(sc.name) + '</div>';
+    }).join("");
+    var meta = document.getElementById("f-search-meta");
+    if (meta) meta.textContent = res.error ? res.error : (res.total ? "共 " + res.total + " 項" +
+      (res.total > res.results.length ? "，先列前 " + res.results.length + " 項（再打幾個字縮小範圍）" : "") : "");
+    var el = document.getElementById("f-search-results");
+    if (!el) return;
+    if (!res.results.length) {
+      el.innerHTML = '<div class="empty-hint">' + (res.query || searchScope ? "找不到符合的商品" : "商品資料庫是空的") + '</div>';
+      return;
+    }
+    el.innerHTML = res.results.map(function (p) {
+      var bc = esc(p.barcode).replace(/'/g, "\\'");
+      var sub = [priceHtml(p), p.shelf_text ? esc(p.shelf_text) : "沒有貨架位置"];
+      if (p.cart_qty) sub.push("車內 " + p.cart_qty);
+      if (p.in_list) sub.push("清單還差 " + p.in_list);
+      return '<div class="prod-row">' +
+        '<div class="prod-main" onclick="APP.openDetail(\'' + bc + '\')">' +
+        '<div class="prod-name">' + esc(p.name) + (p.discount_pct ? '<span class="prod-tag">特價</span>' : "") + '</div>' +
+        '<div class="prod-sub">' + sub.join("　·　") + '</div>' +
+        (p.health ? '<div class="item-sub warn">⚠ 健康護照：' + esc(p.health) + '</div>' : "") + '</div>' +
+        '<div class="prod-actions">' +
+        (p.shelf ? '<button class="act-btn" onclick="APP.navTo(\'' + bc + '\')">導航</button>' : "") +
+        '<button class="act-btn primary" onclick="APP.listAdd(\'' + bc + '\')">＋清單</button></div></div>';
+    }).join("");
+  }
+  function listAdd(barcode, qty) {
+    return callApi("list_add", barcode, qty || 1).then(function () { if (currentTab === "search") runSearch(); });
+  }
+  function listQty(barcode, qty) { callApi("list_set_qty", barcode, qty); }
+  // 注音鍵盤（搜尋頁下方，大千排列）：按鍵送進第三方 JSZhuyin（自動選字注音，離線），
+  // 上排顯示正在拼的注音與候選字，點候選字（或按完成）才把字放進搜尋框。「123」切數字（搜條碼）。
+  var DACHEN_ROWS = ["ㄅㄉˇˋㄓˊ˙ㄚㄞㄢㄦ", "ㄆㄊㄍㄐㄔㄗㄧㄛㄟㄣ", "ㄇㄋㄎㄑㄕㄘㄨㄜㄠㄤ", "ㄈㄌㄏㄒㄖㄙㄩㄝㄡㄥ"];
+  var kbdMode = "zy", jz = null, jzComp = "", jzCands = [];
+  function zhuyinEngine() {
+    if (jz) return jz;
+    if (!window.JSZhuyin || !window.JSZHUYIN_DATA_B64) {
+      toast("注音輸入法沒載入（ui/templates/vendor/jszhuyin）");
+      return null;
+    }
+    var bin = atob(window.JSZHUYIN_DATA_B64), u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    jz = new window.JSZhuyin();
+    jz.oncandidateschange = function (c) { jzCands = c || []; renderCands(); };
+    jz.oncompositionupdate = function (t) { jzComp = t || ""; renderCands(); };
+    jz.oncompositionend = function (t) {
+      jzComp = "";
+      if (t) { document.getElementById("f-search-q").value += t; scheduleSearch(); }
+      renderCands();
+    };
+    jz.load(u8.buffer);
+    return jz;
+  }
+  function kbdKey(label, onclick, cls) {
+    return '<button class="kbd-key' + (cls ? " " + cls : "") + '" onclick="' + onclick + '">' + label + '</button>';
+  }
+  function renderCands() {
+    var el = document.getElementById("f-kbd-cands");
+    if (!el) return;
+    el.innerHTML = (jzComp ? '<span class="kbd-comp">' + esc(jzComp) + '</span>' : "") +
+      (jzComp ? jzCands.slice(0, 30).map(function (c, i) {
+        return '<button class="kbd-cand" onclick="APP.kbdPick(' + i + ')">' + esc(c[0]) + '</button>';
+      }).join("") : "");
+  }
+  function renderKbd() {
+    var el = document.getElementById("f-kbd");
+    if (!el) return;
+    var html = '<div class="kbd-cands" id="f-kbd-cands"></div>';
+    if (kbdMode === "zy") {
+      DACHEN_ROWS.forEach(function (row) {
+        Array.from(row).forEach(function (ch) { html += kbdKey(ch, "APP.kbdType('" + ch + "')"); });
+        if (row.length === 10) html += '<span></span>';
+      });
+      html += kbdKey("123", "APP.kbdMode()", "fn span2") + kbdKey("空白（一聲）", "APP.kbdType(' ')", "fn span3") +
+        kbdKey("⌫", "APP.kbdBack()", "fn span2") + kbdKey("完成", "APP.toggleKbd(false)", "ok span4");
+    } else {
+      Array.from("1234567890").forEach(function (ch) { html += kbdKey(ch, "APP.kbdType('" + ch + "')"); });
+      html += '<span></span>' + kbdKey("注音", "APP.kbdMode()", "fn span2") + kbdKey("空白", "APP.kbdType(' ')", "fn span3") +
+        kbdKey("⌫", "APP.kbdBack()", "fn span2") + kbdKey("完成", "APP.toggleKbd(false)", "ok span4");
+    }
+    el.innerHTML = html;
+    renderCands();
+  }
+  function commitComposition() { if (jz && jzComp) jz.handleKey("Enter"); }
+  function toggleKbd(show) {
+    var el = document.getElementById("f-kbd");
+    if (!el) return;
+    if (show === undefined) show = el.hidden;
+    if (show) { zhuyinEngine(); renderKbd(); } else { commitComposition(); }
+    el.hidden = !show;
+  }
+  var TONE_MARKS = "ˉˊˇˋ˙";
+  function kbdType(ch) {
+    var q = document.getElementById("f-search-q");
+    if (kbdMode === "zy" && ch === " " && jzComp) {
+      // 空白鍵跟新酷音／微軟注音一樣：拼到一半 = 一聲（JSZhuyin 的一聲是「ˉ」，它把空白當成送出）；
+      // 已經打了聲調 = 送出第一個候選字
+      if (TONE_MARKS.indexOf(jzComp.slice(-1)) >= 0) commitComposition(); else jz.handleKey("ˉ");
+      return;
+    }
+    if (kbdMode === "zy" && ch !== " ") {
+      var e = zhuyinEngine();
+      if (e) e.handleKey(ch);
+      return;
+    }
+    commitComposition();
+    q.value += ch;
+    scheduleSearch();
+  }
+  function kbdPick(i) { if (jz && jzCands[i]) jz.selectCandidate(jzCands[i]); }
+  function kbdBack() {
+    if (jz && jzComp) { jz.handleKey("Backspace"); return; }
+    var q = document.getElementById("f-search-q");
+    q.value = Array.from(q.value).slice(0, -1).join("");
+    scheduleSearch();
+  }
+  function kbdSwitch() { commitComposition(); kbdMode = kbdMode === "zy" ? "num" : "zy"; renderKbd(); }
+
+  // 結帳：購物頁右下角的按鈕 → 確認視窗 → 鎖定結帳（狀態機 LOCKED_FOR_CHECKOUT，結帳頁沒有導覽列）
+  var confirmAction = null;
+  function showConfirm(title, text, okLabel, action) {
+    document.getElementById("f-confirm-title").textContent = title;
+    document.getElementById("f-confirm-text").innerHTML = text;
+    document.getElementById("f-confirm-ok").textContent = okLabel;
+    confirmAction = action;
+    document.getElementById("f-confirm").hidden = false;
+  }
+  function closeConfirm() { document.getElementById("f-confirm").hidden = true; confirmAction = null; }
+  function askCheckout() {
+    var p = lastState || {};
+    if (!p.cart_count) { toast("購物車還是空的，先刷商品條碼放進車裡"); return; }
+    var sl = p.shopping_list || {};
+    showConfirm("確定要結帳嗎？",
+      "購物車共 " + p.cart_count + " 件，應付 <b>" + money(p.cart_total) + "</b>。<br>" +
+      (sl.remaining_qty ? "購物清單上還有 " + sl.remaining_qty + " 件沒拿。<br>" : "") +
+      "結帳後購物車鎖定，不能再放進或拿出商品；要改只能在結帳頁按「返回繼續選購」。",
+      "確定結帳", function () { callApi("lock_checkout"); });
+  }
+
+  // 購物清單：想買幾件、已放進車幾件、還差幾件（對帳規則見 core/shopping/shopping_list.py）
+  function renderList(payload) {
+    var sl = payload.shopping_list || {items: []};
+    var sum = document.getElementById("f-list-summary");
+    if (sum) sum.textContent = sl.items.length ?
+      "共 " + sl.items.length + " 項，還差 " + sl.remaining_qty + " 件（約 " + money(sl.remaining_cost) + "）" +
+      (sl.done_count ? "，已放齊 " + sl.done_count + " 項" : "") : "";
+    var el = document.getElementById("f-list-items");
+    if (!el) return;
+    if (!sl.items.length) {
+      el.innerHTML = '<div class="empty-hint">清單是空的<br>到「搜尋」找商品，按「＋清單」加進來</div>';
+      return;
+    }
+    el.innerHTML = sl.items.map(function (p) {
+      var bc = esc(p.barcode).replace(/'/g, "\\'");
+      var status = p.done ? "✓ 已放齊（放進車 " + p.fulfilled + " 件）" :
+        "已放進車 " + p.fulfilled + " 件，還差 " + p.remaining + " 件";
+      return '<div class="prod-row' + (p.done ? " done" : "") + '">' +
+        '<div class="prod-main" onclick="APP.openDetail(\'' + bc + '\')">' +
+        '<div class="prod-name">' + esc(p.name) + '</div>' +
+        '<div class="prod-sub">' + priceHtml(p) + "　·　" + (p.shelf_text ? esc(p.shelf_text) : "沒有貨架位置") + '</div>' +
+        '<div class="prod-sub">' + status + '</div>' +
+        (p.health ? '<div class="item-sub warn">⚠ 健康護照：' + esc(p.health) + '</div>' : "") + '</div>' +
+        '<div class="prod-actions">' +
+        (p.can_nav ? '<button class="act-btn" onclick="APP.navTo(\'' + bc + '\')">導航</button>' : "") +
+        '<div class="qty-box"><button class="qty-btn" onclick="APP.listQty(\'' + bc + '\',' + (p.wanted - 1) + ')">−</button>' +
+        '<span class="qty-num">' + p.wanted + '</span>' +
+        '<button class="qty-btn" onclick="APP.listQty(\'' + bc + '\',' + (p.wanted + 1) + ')">＋</button></div></div></div>';
+    }).join("");
+  }
+
+  // 商品詳情（搜尋結果或清單點開）
+  var detailQty = 1, detailData = null;
+  function openDetail(barcode) {
+    apiData("product_detail", barcode).then(function (d) {
+      if (!d) return;
+      if (d.error) { toast(d.error); return; }
+      detailData = d;
+      detailQty = 1;
+      renderDetail();
+      document.getElementById("f-detail").hidden = false;
+    });
+  }
+  function closeDetail() {
+    var el = document.getElementById("f-detail");
+    if (el) el.hidden = true;
+    detailData = null;
+  }
+  function detailStep(d) { detailQty = Math.max(1, Math.min(99, detailQty + d)); renderDetail(); }
+  function detailAdd() {
+    if (!detailData) return;
+    var bc = detailData.barcode, n = detailQty;
+    closeDetail();
+    listAdd(bc, n);
+  }
+  function renderDetail() {
+    var d = detailData, el = document.getElementById("f-detail-card");
+    if (!d || !el) return;
+    var bc = esc(d.barcode).replace(/'/g, "\\'");
+    var lines = [
+      "價格：" + priceHtml(d) + (d.discount_pct ? "（" + (100 - d.discount_pct) + " 折）" : ""),
+      "位置：" + (d.shelf_text ? esc(d.shelf_text) + "（" + esc(d.shelf) + "）" : "沒有設定貨架位置，沒辦法導航"),
+      "條碼：" + esc(d.barcode) + "　·　約 " + d.weight_g + " g",
+    ];
+    if (d.tags && d.tags.length) lines.push("成分標籤：" + d.tags.map(esc).join("、"));
+    if (d.pairs && d.pairs.length) lines.push("搭配推薦：" + d.pairs.map(function (q) { return esc(q.name); }).join("、"));
+    lines.push("購物車內：" + (d.cart_qty || 0) + " 件　·　清單上：" +
+      (d.list ? "想買 " + d.list.wanted + " 件、還差 " + d.list.remaining + " 件" : "沒有"));
+    el.innerHTML =
+      '<div class="detail-head"><div class="detail-title">' + esc(d.name) + '</div>' +
+      '<button class="act-btn" onclick="APP.closeDetail()">✕</button></div>' +
+      lines.map(function (l) { return '<div class="detail-line">' + l + '</div>'; }).join("") +
+      (d.health ? '<div class="health-warn">⚠ 健康護照：' + esc(d.health) + '</div>' : "") +
+      '<div class="detail-actions">' +
+      '<div class="qty-box"><button class="qty-btn" onclick="APP.detailStep(-1)">−</button><span class="qty-num">' + detailQty +
+      '</span><button class="qty-btn" onclick="APP.detailStep(1)">＋</button></div>' +
+      '<button class="act-btn primary" onclick="APP.detailAdd()">加入清單 ' + detailQty + ' 件</button>' +
+      (d.shelf ? '<button class="act-btn" onclick="APP.navTo(\'' + bc + '\')">導航</button>' : "") + '</div>';
   }
 
   function renderPromos(payload) {
@@ -992,12 +1389,8 @@ TEMPLATE = r"""<!doctype html>
     var loginErrEl = document.getElementById("f-login-error");
     if (loginErrEl) loginErrEl.textContent = payload.screen === "login" ? (payload.last_error || "") : "";
 
-    if (payload.nav_only && payload.screen === "shopping") {
-      // 定位實測模式（app_gui --nav-only）：只有找貨頁，沒有關閉導航、沒有其他分頁
-      document.body.classList.add("nav-only");
-      currentTab = "navigation";
-      showScreen("navigation");
-    } else if (SHOPPING_FAMILY.indexOf(payload.screen) !== -1 || SHOPPING_FAMILY.indexOf(currentTab) !== -1 && payload.screen === "shopping") {
+    document.body.classList.toggle("direct-mode", !!payload.direct);
+    if (SHOPPING_FAMILY.indexOf(payload.screen) !== -1 || SHOPPING_FAMILY.indexOf(currentTab) !== -1 && payload.screen === "shopping") {
       if (SHOPPING_FAMILY.indexOf(currentTab) === -1) currentTab = "shopping";
       showScreen(currentTab);
     } else {
@@ -1067,6 +1460,8 @@ TEMPLATE = r"""<!doctype html>
     }
     var countEl = document.getElementById("f-cart-count-line");
     if (countEl) countEl.textContent = "購物車 = " + payload.cart_count + " 件";
+    var coSum = document.getElementById("f-checkout-sum");
+    if (coSum) coSum.textContent = "購物車 " + payload.cart_count + " 件　應付 " + money(payload.cart_total || 0);
 
     renderCartItems("f-cart-items", payload.cart_items, true);
     renderCartItems("f-co-items", payload.cart_items, true);
@@ -1122,6 +1517,7 @@ TEMPLATE = r"""<!doctype html>
     }
 
     renderNav(payload);
+    renderList(payload);
     renderPromos(payload);
 
     // 重量異常
@@ -1223,9 +1619,27 @@ TEMPLATE = r"""<!doctype html>
   // 條碼由 evdev 直接從 /dev/input/event* 讀取（drivers/barcode_scanner.py），
   // 完全不經過前端——掃描器的按鍵事件被 grab() 獨佔，這個頁面收不到、也不需要
   // 收到。所以這裡沒有任何「把按鍵拼成條碼」的邏輯，只留下 Esc 退出。
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") callApi("quit");
+  document.getElementById("f-confirm-ok").addEventListener("click", function () {
+    var act = confirmAction;
+    closeConfirm();
+    if (act) act();
   });
+  // 搜尋框裡按 Esc 只是離開搜尋框，不會關掉程式。
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var a = document.activeElement;
+    if (a && a.tagName === "INPUT") { a.blur(); return; }
+    if (!document.getElementById("f-detail").hidden) { closeDetail(); return; }
+    if (!document.getElementById("f-confirm").hidden) { closeConfirm(); return; }
+    callApi("quit");
+  });
+  var searchBox = document.getElementById("f-search-q");
+  if (searchBox) {
+    searchBox.addEventListener("input", scheduleSearch);
+    // 點搜尋框就打開注音鍵盤（inputmode="none"：不叫系統的螢幕鍵盤；接實體鍵盤也照樣能打）
+    searchBox.addEventListener("click", function () { toggleKbd(true); });
+    searchBox.addEventListener("keydown", function (e) { if (e.key === "Enter") { clearTimeout(searchTimer); runSearch(); searchBox.blur(); } });
+  }
 
   function boot() {
     if (window.pywebview && window.pywebview.api) {
@@ -1242,8 +1656,12 @@ TEMPLATE = r"""<!doctype html>
     callApi: callApi, showTab: showTab, toast: toast, toggleDevPanel: toggleDevPanel,
     wizardToggle: wizardToggle, wizardSetDiet: wizardSetDiet,
     budgetPick: budgetPick, confirmBudget: confirmBudget, selectPay: selectPay,
-    confirmPayment: confirmPayment, profileCustomBudget: profileCustomBudget, navTo: navTo,
+    confirmPayment: confirmPayment, profileCustomBudget: profileCustomBudget, navTo: navTo, cancelNav: cancelNav,
     render: render, setPos: setPos,
+    searchClear: searchClear, setScope: setScope, listAdd: listAdd, listQty: listQty,
+    toggleKbd: toggleKbd, kbdType: kbdType, kbdBack: kbdBack, kbdMode: kbdSwitch, kbdPick: kbdPick,
+    askCheckout: askCheckout, closeConfirm: closeConfirm,
+    openDetail: openDetail, closeDetail: closeDetail, detailStep: detailStep, detailAdd: detailAdd,
   };
 })();
 </script>

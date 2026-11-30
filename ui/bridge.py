@@ -70,6 +70,7 @@ from core.shopping.state_machine import (
 )
 from core.gate.detector import GATE_CROSSING_ENTERING
 from core.shopping import health_passport
+from core.shopping.shopping_list import ShoppingList
 from core.store import layout as store_layout
 from core.store import navigation
 from core.store import vision as store_vision
@@ -103,6 +104,7 @@ _PROMO_MAX = 6
 # 推車不在管制區裡時，地圖上不顯示推車位置（對齊作廢）
 _OUT_OF_ZONE_STATES = (STATE_UNAUTHENTICATED, STATE_LOGGED_IN_OUTSIDE_ZONE, STATE_SESSION_CLOSED)
 _RECENT_TX_LIMIT = 5
+_SEARCH_LIMIT = 60          # 搜尋頁一次最多列幾項（全庫很大時不要一次塞給前端）
 
 
 def _fmt_time(t: Optional[float]) -> str:
@@ -151,9 +153,12 @@ class Bridge:
         self._frame = store_layout.StoreFrame(self._layout)
         self._pose: Optional[tuple] = None      # 里程計最新一筆 (X mm, Y mm, yaw deg, t)
         self._pos_sent = None
-        self._nav_target: Optional[str] = None  # 找貨頁正在導航的商品條碼（前端 set_nav_target）
+        self._nav_target: Optional[str] = None  # 正在導航的商品條碼（搜尋頁／清單的「導航」按鈕 → set_nav_target）
+        # 購物清單（core/shopping/shopping_list.py）與上一次看到的購物車件數（對帳用：只看變化）
+        self._shopping_list = ShoppingList()
+        self._cart_seen: dict = {}
         self._door_routes: dict = {}
-        self._nav_only = False                  # 定位實測模式（app_gui --nav-only）
+        self._direct = False                    # 直接模式（app_gui --direct）：不用登入、沒有門口 BLE
         self._last_marker: Optional[tuple] = None   # (編號, 名稱, time.time())：最近一次用來對齊的標記
         # 消失點修航向的互補濾波權重 w（config.json 的 vision.vp_yaw_weight）
         vcfg = {**config.VISION_DEFAULTS, **(vision or {})}
@@ -246,7 +251,35 @@ class Bridge:
         self.sm.process_event(LogoutRequested(timestamp=time.time()))
         self._reset_wizard_profile()
         self._ui_stage = "main"
+        self._reset_shopping()
+
+    def _reset_shopping(self) -> None:
+        """新的一次購物：清單、導航目標、對帳快照都從頭開始。"""
+        self._shopping_list.clear()
+        self._cart_seen = {}
         self._nav_target = None
+
+    def _cart_qty(self) -> dict:
+        return {it.barcode: it.quantity for it in self.sm.cart.list_items()}
+
+    def _sync_list(self) -> None:
+        """購物清單跟購物車對帳（規則見 core/shopping/shopping_list.py）。每次讀狀態、改清單之前先做，
+        所以「先放進車、後加進清單」的不會被抵掉：那次車的變化在加進清單之前就已經對過帳了。"""
+        now = self._cart_qty()
+        if now == self._cart_seen:
+            return
+        completed = self._shopping_list.on_cart_change(self._cart_seen, now)
+        self._cart_seen = now
+        if completed and self._notice is None:
+            names = "、".join(self._product_name(b) for b in completed)
+            self._notice = f"清單上的「{names}」已經全部放進購物車"
+
+    def _product_name(self, barcode: str) -> str:
+        try:
+            p = self.db.get_product(barcode)
+        except sqlite3.Error:
+            p = None
+        return p.name if p else barcode
 
     def _current_screen(self) -> str:
         state = self.sm.get_session().state
@@ -281,6 +314,7 @@ class Bridge:
 
     def _state_payload(self) -> dict:
         self._finish_closed_session()      # 先結束已出場的 session，再讀快照
+        self._sync_list()
         screen = self._current_screen()
         s = self.sm.get_session()
         items = self.sm.cart.list_items()
@@ -308,11 +342,12 @@ class Bridge:
             "cart_list_total": self.sm.cart.list_total(),
             "budget_remaining": None if self._budget is None else self._budget - self.sm.cart.total_price(),
             "pending_item": self._pending_payload(s),
-            "catalog": self._catalog_payload(),
+            "shopping_list": self._list_payload(),
+            "nav": self._nav_payload(),
             "store": store_layout.to_client(self._layout),
             "cart_pos": self._cart_pos_payload(),
             "nav_target": self._nav_target,
-            "nav_only": self._nav_only,
+            "direct": self._direct,
             "promotions": self._promotions_payload(),
             "pending_item_barcode": s.pending_item_barcode,
             "pending_item_mode": s.pending_item_mode,
@@ -370,31 +405,189 @@ class Bridge:
             "health": summary_or_empty(self._health(p)) if sign > 0 else "",
         }
 
-    def _catalog_payload(self) -> list:
-        """找貨頁用：全部商品（小店的商品數量不多，一次給完）。"""
+    def _product_item(self, p) -> dict:
+        """一項商品給前端的樣子（搜尋結果、清單、導航共用）：價格、貨架位置與說明、健康護照、在車裡幾件。"""
+        lay = self._layout
+        shelf = p.shelf if store_layout.is_valid(lay, p.shelf) else ""
+        if p.shelf and not shelf and (p.barcode, p.shelf) not in self._warned_shelf:
+            self._warned_shelf.add((p.barcode, p.shelf))
+            logger.warning("商品 %s 的貨架位置 %r 不在平面圖上（代碼見 core/store/layout.py），沒辦法導航",
+                           p.barcode, p.shelf)
+        return {
+            "barcode": p.barcode, "name": p.name, "price": p.effective_price, "list_price": p.unit_price,
+            "discount_pct": p.discount_pct, "shelf": shelf,
+            "cart_qty": self._cart_qty().get(p.barcode, 0),
+            "health": summary_or_empty(self._health(p)),
+            "shelf_text": store_layout.describe(lay, shelf) if shelf else "",
+        }
+
+    def _nav_item(self, p) -> dict:
+        """導航頁要的：商品資料再加上文字指引、門口出發的路線、停車點。"""
+        out = self._product_item(p)
+        shelf = out["shelf"]
+        out.update({
+            "instruction": store_layout.instruction(self._layout, shelf) if shelf else "",
+            "route": self._door_route(shelf) if shelf else [],
+            "spot": list(store_layout.slot_point(self._layout, shelf)) if shelf else None,
+        })
+        return out
+
+    def _search_scopes(self) -> list:
+        return ([{"id": "", "name": "全部"}] + [{"id": s["id"], "name": s["name"]} for s in self._layout["shelves"]]
+                + [{"id": "sale", "name": "特價"}])
+
+    @staticmethod
+    def _search_score(p, haystack: str, tokens: list) -> Optional[int]:
+        """每個關鍵字都要出現在 名稱／條碼／貨架／標籤 裡才算符合；名稱開頭符合排最前，其次是名稱裡有。"""
+        if not all(t in haystack for t in tokens):
+            return None
+        if not tokens:
+            return 0
+        name = p.name.lower()
+        if name.startswith(tokens[0]):
+            return 0
+        return 1 if all(t in name for t in tokens) else 2
+
+    def _list_payload(self) -> dict:
+        """購物清單：每一項想買幾件、已放進車幾件、還差幾件；還差的在前。"""
+        items, remaining_qty, remaining_cost = [], 0, 0.0
+        for e in self._shopping_list.entries():
+            try:
+                p = self.db.get_product(e.barcode)
+            except sqlite3.Error:
+                logger.exception("讀商品 %s 失敗", e.barcode)
+                p = None
+            item = self._product_item(p) if p else {
+                "barcode": e.barcode, "name": f"{e.barcode}（已從資料庫刪除）", "price": 0.0, "list_price": 0.0,
+                "discount_pct": 0.0, "shelf": "", "cart_qty": 0, "health": "", "shelf_text": ""}
+            item.update({"wanted": e.wanted, "fulfilled": e.fulfilled, "remaining": e.remaining, "done": e.done,
+                         "can_nav": bool(item["shelf"]) and not e.done,
+                         "spot": list(store_layout.slot_point(self._layout, item["shelf"])) if item["shelf"] else None})
+            remaining_qty += e.remaining
+            remaining_cost += e.remaining * item["price"]
+            items.append(item)
+        return {"items": items, "remaining_qty": remaining_qty, "remaining_cost": remaining_cost,
+                "done_count": sum(1 for it in items if it["done"])}
+
+    def _nav_payload(self) -> Optional[dict]:
+        """正在導航的商品（導航頁顯示「正在導航到 ○○」）；沒有導航回 None。"""
+        if not self._nav_target:
+            return None
+        try:
+            p = self.db.get_product(self._nav_target)
+        except sqlite3.Error:
+            logger.exception("讀商品 %s 失敗", self._nav_target)
+            return None
+        return self._nav_item(p) if p else None
+
+    # ------------------------------------------------------------------
+    # 搜尋頁（全庫）與購物清單：前端呼叫
+    # ------------------------------------------------------------------
+    @_locked
+    def search_products(self, query: str = "", scope: str = "") -> dict:
+        """全庫搜尋。回傳搜尋結果（不是畫面狀態），最多 _SEARCH_LIMIT 項。
+        query：空白分開的關鍵字，比對名稱、條碼、貨架、成分標籤（不分大小寫）；空的 = 全部。
+        中文由搜尋頁的注音鍵盤（第三方 JSZhuyin，ui/templates/vendor/jszhuyin）選字後送進來。
+        scope：""（全部）、貨架代號（"L"、"R"）或 "sale"（有打折的）。"""
+        tokens = [t for t in str(query or "").lower().split() if t]
+        scope = str(scope or "")
         try:
             products = self.db.list_products()
         except sqlite3.Error:
             logger.exception("讀商品資料失敗")
-            return []
-        lay = self._layout
-        out = []
+            return {"query": query, "scope": scope, "total": 0, "results": [], "scopes": self._search_scopes(),
+                    "error": "讀商品資料失敗"}
+        hits = []
         for p in products:
-            shelf = p.shelf if store_layout.is_valid(lay, p.shelf) else ""
-            if p.shelf and not shelf and (p.barcode, p.shelf) not in self._warned_shelf:
-                self._warned_shelf.add((p.barcode, p.shelf))
-                logger.warning("商品 %s 的貨架位置 %r 不在平面圖上（代碼見 core/store/layout.py），找貨頁不顯示",
-                               p.barcode, p.shelf)
-            out.append({
-                "barcode": p.barcode, "name": p.name, "price": p.effective_price, "list_price": p.unit_price,
-                "discount_pct": p.discount_pct, "shelf": shelf, "in_cart": self.sm.cart.has_item(p.barcode),
-                "health": summary_or_empty(self._health(p)),
-                "shelf_text": store_layout.describe(lay, shelf) if shelf else "",
-                "instruction": store_layout.instruction(lay, shelf) if shelf else "",
-                "route": self._door_route(shelf) if shelf else [],
-                "spot": list(store_layout.slot_point(lay, shelf)) if shelf else None,
-            })
-        return out
+            if scope == "sale" and not p.discount_pct > 0:
+                continue
+            if scope and scope != "sale" and not store_layout.normalize(p.shelf or "").startswith(scope):
+                continue
+            hay = " ".join([p.name, p.barcode, p.shelf or "", store_layout.describe(self._layout, p.shelf)
+                            if store_layout.is_valid(self._layout, p.shelf) else "", " ".join(p.tags)]).lower()
+            score = self._search_score(p, hay, tokens)
+            if score is not None:
+                hits.append((score, p.name, p))
+        hits.sort(key=lambda h: (h[0], h[1]))
+        results = []
+        for _, _, p in hits[:_SEARCH_LIMIT]:
+            item = self._product_item(p)
+            e = self._shopping_list.get(p.barcode)
+            item["in_list"] = e.remaining if e else 0
+            results.append(item)
+        return {"query": query, "scope": scope, "total": len(hits), "results": results, "scopes": self._search_scopes()}
+
+    @_locked
+    def product_detail(self, barcode: str) -> dict:
+        """商品詳情（搜尋結果點開）。回傳詳情資料，不是畫面狀態；找不到回 {"error": ...}。"""
+        try:
+            p = self.db.get_product(str(barcode or ""))
+        except sqlite3.Error:
+            logger.exception("讀商品 %s 失敗", barcode)
+            return {"error": "讀商品資料失敗"}
+        if p is None:
+            return {"error": f"查無商品 {barcode}"}
+        item = self._nav_item(p)
+        e = self._shopping_list.get(p.barcode)
+        pairs = []
+        for bc in p.pairs_with:
+            q = self.db.get_product(bc)
+            if q is not None:
+                pairs.append({"barcode": q.barcode, "name": q.name, "price": q.effective_price})
+        item.update({
+            "tags": list(p.tags), "weight_g": round(p.standard_weight_g),
+            "pairs": pairs,
+            "list": None if e is None else {"wanted": e.wanted, "fulfilled": e.fulfilled, "remaining": e.remaining},
+        })
+        return item
+
+    @_locked
+    def list_add(self, barcode: str, qty=1) -> dict:
+        """加進購物清單（已經在清單上就把件數加上去）。"""
+        self._sync_list()
+        try:
+            p = self.db.get_product(str(barcode or ""))
+            n = int(qty)
+        except (sqlite3.Error, TypeError, ValueError):
+            return self._fail("加入清單失敗")
+        if p is None:
+            return self._fail(f"查無商品 {barcode}")
+        if n < 1:
+            return self._fail("件數至少 1")
+        e = self._shopping_list.add(p.barcode, n, time.time())
+        self._last_error = None
+        self._notice = f"已加入清單：{p.name}（還差 {e.remaining} 件）"
+        return self._state_payload()
+
+    @_locked
+    def list_set_qty(self, barcode: str, qty) -> dict:
+        """清單上這項想買的件數改成 qty（0 = 刪掉）。"""
+        self._sync_list()
+        try:
+            self._shopping_list.set_wanted(str(barcode or ""), int(qty))
+        except KeyError:
+            return self._fail("這項不在清單上")
+        except (TypeError, ValueError):
+            return self._fail("件數看不懂")
+        self._last_error = None
+        return self._state_payload()
+
+    @_locked
+    def list_remove(self, barcode: str) -> dict:
+        self._sync_list()
+        self._shopping_list.remove(str(barcode or ""))
+        if self._nav_target == barcode:
+            self._nav_target = None
+        self._last_error = None
+        return self._state_payload()
+
+    @_locked
+    def list_clear_done(self) -> dict:
+        self._sync_list()
+        n = self._shopping_list.clear_done()
+        self._last_error = None
+        self._notice = f"已清掉 {n} 項放齊的商品" if n else None
+        return self._state_payload()
 
     def _door_route(self, code: str) -> list:
         """從門口到這個位置的路線（還沒有推車位置時畫這條）；平面圖不會變，算過就記著。"""
@@ -439,11 +632,12 @@ class Bridge:
         return store_layout.slot_point(self._layout, p.shelf)
 
     @_locked
-    def start_nav_test(self) -> dict:
-        """定位實測模式（ui/app_gui.py --nav-only）：不用登入、不用門口 BLE、不用秤重，直接進找貨頁看推車位置與航向。
+    def start_direct(self) -> dict:
+        """直接模式（ui/app_gui.py --direct）：全功能（掃描、秤重、定位、導航、結帳），但不用登入、沒有門口 BLE。
 
-        以訪客身分登入、精靈用預設值走完，直接告訴狀態機「已進管制區」，但**不做進場的暫時對齊**
-        （推車不一定從門口出發）：看到任何一張定位標記才對齊。秤重讀數不會餵進來，所以不會有秤重警告。
+        以訪客身分登入、精靈用預設值走完（預算 1000），直接告訴狀態機「已進管制區」，但**不做進場的暫時對齊**
+        （推車不一定從門口出發）：看到任何一張定位標記才對齊。沒有門口偵測，所以付款後不會自動判定離場，
+        在離場畫面按「結束這次購物」（end_direct_session）開下一輪。
         """
         self.continue_as_guest()
         self.loading_profile_choice("B")
@@ -451,10 +645,18 @@ class Bridge:
             self.wizard_goto(stage)
         self.set_budget("1000")
         self._apply(GateEntryDetected(timestamp=time.time()))
-        self._nav_only = True
+        self._direct = True
         self._last_error = None
-        self._notice = "定位實測：推到任何一張定位標記前，相機看到就會對齊"
+        self._notice = "直接模式：不用登入、沒有門口偵測；推到任何一張定位標記前，相機看到就會對齊"
         return self._state_payload()
+
+    def end_direct_session(self) -> dict:
+        """直接模式的離場畫面按「結束這次購物」：沒有門口 BLE 判定離場，由顧客自己結束，然後開下一輪。"""
+        if not self._direct:
+            with self._lock:
+                return self._fail("只有直接模式（--direct）可以手動結束；平常由門口偵測判定離場")
+        self.force_logout("直接模式：顧客按「結束這次購物」")
+        return self.start_direct()
 
     @_locked
     def set_nav_target(self, barcode=None) -> dict:
@@ -690,6 +892,7 @@ class Bridge:
             # 被拒絕（條碼格式不對／查無會員／已經有人登入著）。訊息沿用狀態機
             # 寫好的原因，不要在這裡重複判斷一次規則。
             return self._fail(new_alert.message)
+        self._reset_shopping()
         self._enter_if_inside()
         self._ui_stage = "loading_profile"
         return self._state_payload()
@@ -698,6 +901,7 @@ class Bridge:
     def continue_as_guest(self) -> dict:
         self._last_error = None
         self.sm.process_event(LoginScanned(member_id=self._guest_member_id, timestamp=time.time()))
+        self._reset_shopping()
         self._enter_if_inside()
         self._ui_stage = "loading_profile"
         return self._state_payload()
@@ -982,7 +1186,7 @@ class Bridge:
         self._reset_wizard_profile()
         self._open_tx_id = None
         self._ui_stage = "main"
-        self._nav_target = None
+        self._reset_shopping()
         with self._lock:
             self._frame.clear()
         return self._state_payload()
@@ -1221,4 +1425,11 @@ class JsApi:
     def void_pending(self): return self._bridge.void_pending()
     def anchor_here(self): return self._bridge.anchor_here()
     def set_nav_target(self, barcode=None): return self._bridge.set_nav_target(barcode)
+    def search_products(self, query="", scope=""): return self._bridge.search_products(query, scope)
+    def product_detail(self, barcode): return self._bridge.product_detail(barcode)
+    def list_add(self, barcode, qty=1): return self._bridge.list_add(barcode, qty)
+    def list_set_qty(self, barcode, qty): return self._bridge.list_set_qty(barcode, qty)
+    def list_remove(self, barcode): return self._bridge.list_remove(barcode)
+    def list_clear_done(self): return self._bridge.list_clear_done()
+    def end_direct_session(self): return self._bridge.end_direct_session()
     def quit(self): self._bridge.quit()

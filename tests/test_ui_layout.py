@@ -1,4 +1,4 @@
-"""14 頁版面與前端互動（Playwright 版面/互動測試，選用）
+"""15 頁版面與前端互動（Playwright 版面/互動測試，選用）
 
 這支不需要任何硬體，但需要安裝 playwright 與一份 chromium：
     pip install playwright && playwright install chromium
@@ -19,13 +19,13 @@ from core.store import layout as store_layout  # noqa: E402
 HTML = (Path(__file__).resolve().parent.parent / "ui" / "templates" / "index.html").as_uri()
 OUT = Path(__file__).resolve().parent
 SCREENS = ["main", "login", "loading_profile", "allergens", "diet", "religion", "budget",
-           "shopping", "navigation", "promotions", "profile", "weight_alert", "checkout", "exit_confirm"]
+           "search", "shopping", "navigation", "promotions", "profile", "weight_alert", "checkout", "exit_confirm"]
 
 _LAY = store_layout.load()
 
 
 def _nav(code):
-    """跟 ui/bridge.Bridge._catalog_payload 一樣的找貨欄位。"""
+    """跟 ui/bridge.Bridge._nav_item 一樣的位置欄位。"""
     return json.dumps({"shelf": code, "shelf_text": store_layout.describe(_LAY, code),
                        "instruction": store_layout.instruction(_LAY, code),
                        "route": [list(q) for q in store_layout.route(_LAY, code)],
@@ -36,6 +36,15 @@ def _nav(code):
 STUB = ("var STORE = " + json.dumps(store_layout.to_client(_LAY), ensure_ascii=False) + ";\n"
         + "var NAV_L4 = " + _nav("L4") + ";\nvar NAV_R2 = " + _nav("R2") + ";\n") + """
 window.__calls = [];
+window.__nav = null;
+var NAV_ITEM = Object.assign({barcode:"PEANUT", name:"花生醬", price:80, list_price:80, discount_pct:0, cart_qty:0,
+                              health:"含花生（過敏原：花生）"}, NAV_R2);
+var SEARCH = {query:"", scope:"", total:2, scopes:[{id:"",name:"全部"},{id:"L",name:"左架"},{id:"R",name:"右架"},{id:"sale",name:"特價"}],
+  results:[
+    Object.assign({barcode:"4710018001234", name:"統一陽光豆漿 300ml", price:25, list_price:25, discount_pct:0, cart_qty:1,
+                   health:"", in_list:1}, NAV_L4),
+    Object.assign({barcode:"PEANUT", name:"花生醬", price:64, list_price:80, discount_pct:20, cart_qty:0,
+                   health:"含花生（過敏原：花生）", in_list:0}, NAV_R2)]};
 function payload(over) {
   return Object.assign({
     screen: "shopping", last_error: null, member_id: "MEMBER-0001", member_name: "測試會員 A",
@@ -48,11 +57,13 @@ function payload(over) {
     notice: null, staff_pending: null, assist_open: null, is_guest: false,
     saved_profile: {exists: false}, recent_transactions: [],
     cart_list_total: 25, budget_remaining: 975, pending_item: null,
-    catalog: [
-      Object.assign({barcode:"4710018001234", name:"統一陽光豆漿 300ml", price:25, list_price:25, discount_pct:0, in_cart:true, health:""}, NAV_L4),
-      Object.assign({barcode:"PEANUT", name:"花生醬", price:80, list_price:80, discount_pct:0, in_cart:false, health:"含花生（過敏原：花生）"}, NAV_R2),
-      {barcode:"NOSHELF", name:"沒位置的", price:10, list_price:10, discount_pct:0, shelf:"", shelf_text:"", instruction:"", route:[], spot:null, in_cart:false, health:""}
-    ],
+    shopping_list: {items: [
+      Object.assign({barcode:"4710018001234", name:"統一陽光豆漿 300ml", price:25, list_price:25, discount_pct:0, cart_qty:1,
+                     health:"", wanted:2, fulfilled:1, remaining:1, done:false, can_nav:true}, NAV_L4),
+      Object.assign({barcode:"PEANUT", name:"花生醬", price:80, list_price:80, discount_pct:0, cart_qty:1,
+                     health:"含花生（過敏原：花生）", wanted:1, fulfilled:1, remaining:0, done:true, can_nav:false}, NAV_R2)
+    ], remaining_qty: 1, remaining_cost: 25, done_count: 1},
+    nav: window.__nav,
     promotions: [
       {kind:"discount", barcode:"SALAD", title:"特價 即期沙拉", body:"原價 $60 → $30", health:"", can_nav:false},
       {kind:"pick", barcode:"PEANUT", title:"適合你：花生醬", body:"$80", health:"", can_nav:true}
@@ -66,6 +77,11 @@ window.pywebview = { api: new Proxy({}, { get: function (t, name) {
     window.__calls.push({name: String(name), args: args});
     var over = {};
     if (name === "on_scan_input") over = {last_scan: args[0]};
+    if (name === "search_products") return Promise.resolve(Object.assign({}, SEARCH, {query: args[0] || "", scope: args[1] || ""}));
+    if (name === "product_detail") return Promise.resolve(Object.assign({}, NAV_ITEM, {tags:["花生"], weight_g:340, pairs:[],
+                                                                          list:null}));
+    if (name === "set_nav_target") window.__nav = args[0] ? NAV_ITEM : null;
+    over.nav = window.__nav;
     return Promise.resolve(payload(over));
   };
 }})};
@@ -215,25 +231,69 @@ async def main():
             failures.append(f"預算預選錯誤：{sel}")
 
         # ------------------------------------------------------------------
-        # 2026-11-23：找貨（店面平面圖）、優惠、比對中商品的價格與健康護照
+        # 2026-11-30：搜尋（全庫）→ 清單 → 購物車；導航只從「導航」按鈕啟動，在導航頁取消
         await page.evaluate("window.pywebview.api.get_state().then(window.APP.render)")
         await page.wait_for_timeout(150)
-        await page.click("#screen-shopping .navitem[data-tab='navigation']")
-        await page.wait_for_timeout(150)
-        shelves = await page.evaluate("document.querySelectorAll('#f-nav-map svg rect').length")
-        chips = await page.evaluate("document.querySelectorAll('#f-nav-list .nav-chip').length")
-        if shelves == 3 and chips == 2:      # 2 座貨架 + 定位點的菱形
-            print("  找貨：平面圖畫出 2 座貨架與定位點、只列有貨架位置的商品  OK")
+        n_tabs = await page.evaluate("Array.from(document.querySelectorAll('#screen-shopping .navitem')).map(e => e.dataset.tab)")
+        co_nav = await page.evaluate("!!document.querySelector('#screen-checkout .bottomnav')")
+        if n_tabs == ["search", "navigation", "shopping", "promotions", "profile"] and not co_nav:
+            print("  底部導覽：搜尋、導航、購物、優惠、我的；結帳頁沒有導覽列（鎖定中跳不出去）  OK")
         else:
-            failures.append(f"找貨畫面不對：rect={shelves} chips={chips}")
-        await page.click("#f-nav-list .nav-chip:nth-child(2)")
+            failures.append(f"底部導覽不對：{n_tabs} 結帳頁有導覽列={co_nav}")
+        calls = await calls_after("document.querySelector(\"#screen-shopping .navitem[data-tab='search']\").click()")
         await page.wait_for_timeout(150)
+        rows = await page.evaluate("document.querySelectorAll('#f-search-results .prod-row').length")
+        scopes = await page.evaluate("Array.from(document.querySelectorAll('#f-search-scopes .scope-chip')).map(e => e.textContent)")
+        if has(calls, "search_products") and rows == 2 and scopes == ["全部", "左架", "右架", "特價"]:
+            print("  搜尋：進搜尋頁就列出全庫、範圍篩選（全部／左架／右架／特價）  OK")
+        else:
+            failures.append(f"搜尋頁不對：rows={rows} scopes={scopes} calls={calls}")
+        await page.evaluate("window.__calls = []")
+        await page.fill("#f-search-q", "豆漿")
+        await page.wait_for_timeout(400)
+        calls = await page.evaluate("window.__calls")
+        if has(calls, "search_products", "豆漿", ""):
+            print("  搜尋：打字後自動搜尋（帶關鍵字）  OK")
+        else:
+            failures.append(f"打字沒有搜尋：{calls}")
+        await page.screenshot(path=str(OUT / "shot_search.png"))
+        calls = await calls_after("document.querySelector('#f-search-results .prod-row .act-btn.primary').click()")
+        if has(calls, "list_add", "4710018001234", 1):
+            print("  搜尋：＋清單 呼叫 list_add(條碼, 1)  OK")
+        else:
+            failures.append(f"＋清單沒有呼叫 list_add：{calls}")
+        await page.click("#f-search-results .prod-row:nth-child(2) .prod-main")
+        await page.wait_for_timeout(150)
+        det = await page.evaluate("[document.getElementById('f-detail').hidden, document.getElementById('f-detail-card').textContent]")
+        if not det[0] and "花生醬" in det[1] and "右架・右側・後段" in det[1] and "健康護照" in det[1]:
+            print("  搜尋：點商品 → 詳情（價格、位置、健康護照）  OK")
+        else:
+            failures.append(f"商品詳情不對：{det}")
+        await page.screenshot(path=str(OUT / "shot_detail.png"))
+        await page.click("#f-detail .qty-btn:nth-child(3)")
+        calls = await calls_after("document.querySelector('#f-detail .act-btn.primary').click()")
+        hidden = await page.evaluate("document.getElementById('f-detail').hidden")
+        if has(calls, "list_add", "PEANUT", 2) and hidden:
+            print("  詳情：件數 ＋ 後加入清單 list_add(條碼, 2)、關閉詳情  OK")
+        else:
+            failures.append(f"詳情加入清單不對：{calls} hidden={hidden}")
+        calls = await calls_after("document.querySelector('#f-search-results .prod-row:nth-child(2) .act-btn:not(.primary)').click()")
+        await page.wait_for_timeout(150)
+        active = await page.evaluate("document.querySelector('.screen.active').id")
+        title = await page.text_content("#f-nav-title")
         route = await page.evaluate("(document.querySelector('#f-nav-map polyline')||{getAttribute:()=>''}).getAttribute('points')")
         info = await page.text_content("#f-nav-info")
-        if route and len(route.split()) >= 3 and "右架・右側・後段" in info and "在貨架右側" in info and "健康護照" in info:
-            print("  找貨：點商品 → 畫出路線（右架右側）、說明文字、健康護照  OK")
+        cancel_hidden = await page.evaluate("document.getElementById('f-nav-cancel').hidden")
+        if (has(calls, "set_nav_target", "PEANUT") and active == "screen-navigation" and title == "正在導航到 花生醬"
+                and route and len(route.split()) >= 3 and "在貨架右側" in info and "健康護照" in info and not cancel_hidden):
+            print("  導航鍵 → 跳到導航頁：「正在導航到 花生醬」、路線、說明、取消鈕  OK")
         else:
-            failures.append(f"找貨目標不對：{route!r} {info!r}")
+            failures.append(f"導航跳轉不對：{active} {title!r} {route!r} {info!r} cancel_hidden={cancel_hidden}")
+        shelves = await page.evaluate("document.querySelectorAll('#f-nav-map svg rect').length")
+        if shelves == 3:      # 2 座貨架 + 定位點的菱形
+            print("  導航：平面圖畫出 2 座貨架與定位點  OK")
+        else:
+            failures.append(f"平面圖不對：rect={shelves}")
         await page.evaluate("window.APP.setPos({x: 0, y: 2.2, status: 'anchored', heading: 90})")
         dot = await page.evaluate("""() => { const d = document.getElementById('f-cart-dot');
             const m = /translate\\(([-\\d.]+),([-\\d.]+)\\)/.exec(d.getAttribute('transform') || '');
@@ -243,42 +303,128 @@ async def main():
             .find(e => e.textContent === '#0 定位點'); return t ? [+t.getAttribute('x'), +t.getAttribute('y')] : null; }""")
         pos_txt = await page.text_content("#f-nav-pos")
         if dot[0] == "visible" and anchor and abs(float(dot[1]) + 16 - anchor[0]) < 1 and "(0.00, 2.20)" in pos_txt and "航向 90°" in pos_txt:
-            print("  找貨：APP.setPos 把推車點移到定位點  OK")
+            print("  導航：APP.setPos 把推車點移到定位點  OK")
         else:
             failures.append(f"推車點不對：{dot} {anchor} {pos_txt!r}")
         if dot[3] and "rotate(-90)" in dot[3] and dot[4] == "visible":
-            print("  找貨：推車圖示有朝向箭頭（朝店內 = 畫面往上）  OK")
+            print("  導航：推車圖示有朝向箭頭（朝店內 = 畫面往上）  OK")
         else:
             failures.append(f"推車朝向不對：{dot}")
         await page.evaluate("window.APP.setPos({x: 0.5, y: 2.8, status: 'anchored', heading: 0, route: [[0.5, 2.8], [1.47, 2.8], [1.47, 3.98]]})")
         live = await page.evaluate("""() => [document.getElementById('f-route').getAttribute('points').split(' ').length,
             document.getElementById('f-cart-dot').getAttribute('transform')]""")
         if live[0] == 3 and "rotate(0)" in live[1]:
-            print("  找貨：有推車位置時路線改成從推車出發、箭頭跟著轉  OK")
+            print("  導航：有推車位置時路線改成從推車出發、箭頭跟著轉  OK")
         else:
             failures.append(f"即時路線不對：{live}")
         await page.evaluate("window.APP.setPos({x: 0.6, y: 2.75, status: 'anchored', heading: 30, route: [[0.6, 2.75], [1.415, 2.825], [1.47, 3.98]]})")
         await page.screenshot(path=str(OUT / "shot_navigation_cart.png"))
         await page.evaluate("window.APP.setPos({x: 0, y: 2.2, status: 'anchored', heading: 90})")
-        await page.click("#screen-navigation .nav-anchor-btn")
-        await page.wait_for_timeout(100)
-        called = await page.evaluate("window.__calls.map(c => c.name)")
-        if "anchor_here" in called:
-            print("  找貨：「我在定位點」呼叫 anchor_here  OK")
+        calls = await calls_after("document.querySelector('#screen-navigation .nav-anchor-btn').click()")
+        if has(calls, "anchor_here"):
+            print("  導航：「我在定位點」呼叫 anchor_here  OK")
         else:
             failures.append("「我在定位點」沒有呼叫 anchor_here")
-        await page.click("#f-nav-list .nav-chip:nth-child(2)")       # 再點一次同一個商品 = 取消導航
-        await page.wait_for_timeout(150)
-        cancel = await page.evaluate("""() => [window.__calls.filter(c => c.name === 'set_nav_target').map(c => c.args[0]),
-            !!document.querySelector('#f-nav-map polyline'), document.querySelectorAll('#f-nav-list .nav-chip.selected').length]""")
-        if cancel[0][-2:] == ["PEANUT", ""] and not cancel[1] and cancel[2] == 0:
-            print("  找貨：再點一次同一個商品 → 取消導航（路線消失）  OK")
-        else:
-            failures.append(f"再點一次沒有取消導航：{cancel}")
-        await page.click("#f-nav-list .nav-chip:nth-child(2)")       # 恢復導航，後面截圖用
-        await page.wait_for_timeout(150)
         await page.screenshot(path=str(OUT / "shot_navigation.png"))
-        await page.click("#screen-navigation .navitem[data-tab='promotions']")
+        calls = await calls_after("document.getElementById('f-nav-cancel').click()")
+        await page.wait_for_timeout(100)
+        st = await page.evaluate("[document.getElementById('f-nav-title').textContent, document.getElementById('f-nav-cancel').hidden, "
+                                 "!!document.querySelector('#f-nav-map polyline')]")
+        if has(calls, "set_nav_target", "") and st[0] == "目前沒有導航" and st[1] and not st[2]:
+            print("  導航頁：取消導航 → 「目前沒有導航」、路線消失、取消鈕隱藏  OK")
+        else:
+            failures.append(f"取消導航不對：{calls} {st}")
+        await page.click("#screen-navigation .navitem[data-tab='shopping']")
+        await page.wait_for_timeout(150)
+        active = await page.evaluate("document.querySelector('.screen.active').id")
+        if active != "screen-shopping":
+            failures.append(f"點「購物」沒有切到購物頁：{active}")
+        lst = await page.evaluate("""() => [document.querySelectorAll('#f-list-items .prod-row').length,
+            document.querySelectorAll('#f-list-items .prod-row.done').length,
+            document.getElementById('f-list-summary').textContent,
+            document.querySelectorAll('#f-list-items .prod-row:not(.done) .act-btn').length,
+            document.querySelectorAll('#f-list-items .prod-row.done .act-btn').length,
+            document.getElementById('f-list-items').textContent]""")
+        if (lst[0] == 2 and lst[1] == 1 and "還差 1 件" in lst[2] and lst[3] == 1 and lst[4] == 0
+                and "已放進車 1 件，還差 1 件" in lst[5] and "已放齊" in lst[5]):
+            print("  購物頁的清單：想買／已放進車／還差、放齊的變淡且沒有導航鍵  OK")
+        else:
+            failures.append(f"清單畫面不對：{lst}")
+        await page.screenshot(path=str(OUT / "shot_list.png"))
+        calls = await calls_after("document.querySelectorAll('#f-list-items .prod-row')[0].querySelectorAll('.qty-btn')[1].click()")
+        if has(calls, "list_set_qty", "4710018001234", 3):
+            print("  清單：＋ 呼叫 list_set_qty(條碼, 3)  OK")
+        else:
+            failures.append(f"清單 ＋ 沒有呼叫 list_set_qty：{calls}")
+        calls = await calls_after("document.querySelector('#f-list-items .prod-row:not(.done) .act-btn').click()")
+        await page.wait_for_timeout(100)
+        active = await page.evaluate("document.querySelector('.screen.active').id")
+        if has(calls, "set_nav_target", "4710018001234") and active == "screen-navigation":
+            print("  清單：導航鍵 → 跳到導航頁  OK")
+        else:
+            failures.append(f"清單導航鍵不對：{calls} {active}")
+        await page.evaluate("window.pywebview.api.set_nav_target('').then(window.APP.render)")
+        # 結帳：購物頁右下角 → 確認視窗 → 確定才呼叫 lock_checkout；取消不呼叫
+        await page.click("#screen-navigation .navitem[data-tab='shopping']")
+        await page.wait_for_timeout(100)
+        await page.click("#screen-shopping .checkout-btn")
+        await page.wait_for_timeout(100)
+        cf = await page.evaluate("[document.getElementById('f-confirm').hidden, document.getElementById('f-confirm-text').textContent]")
+        await page.screenshot(path=str(OUT / "shot_checkout_confirm.png"))
+        calls = await calls_after("document.querySelector('#f-confirm .confirm-actions .act-btn:not(.primary)').click()")
+        cancelled = not has(calls, "lock_checkout") and await page.evaluate("document.getElementById('f-confirm').hidden")
+        await page.click("#screen-shopping .checkout-btn")
+        calls = await calls_after("document.getElementById('f-confirm-ok').click()")
+        if not cf[0] and "$25" in cf[1] and "鎖定" in cf[1] and "還有 1 件沒拿" in cf[1] and cancelled and has(calls, "lock_checkout"):
+            print("  結帳：購物頁右下角 → 確認視窗（金額、清單沒拿的、會鎖定）→ 確定才鎖定  OK")
+        else:
+            failures.append(f"結帳確認不對：{cf} cancelled={cancelled} {calls}")
+        # 注音鍵盤（大千排列）＋第三方 JSZhuyin 選字：ㄌㄩˋㄔㄚˊ → 候選「綠茶」→ 點了才放進搜尋框並搜尋
+        await page.click(".screen.active .navitem[data-tab='search']")
+        await page.wait_for_timeout(150)
+        await page.evaluate("document.getElementById('f-search-q').value = ''")
+        await page.click("#f-search-q")
+        await page.wait_for_timeout(300)
+        kb = await page.evaluate("[document.getElementById('f-kbd').hidden, document.querySelectorAll('#f-kbd .kbd-key').length]")
+        for ch in ("ㄌ", "ㄩ", "ˋ", "ㄔ", "ㄚ", "ˊ"):
+            await page.click(f"#f-kbd .kbd-key:text-is('{ch}')")
+        await page.wait_for_timeout(100)
+        cand = await page.evaluate("""() => [document.querySelector('#f-kbd .kbd-comp') && document.querySelector('#f-kbd .kbd-comp').textContent,
+            Array.from(document.querySelectorAll('#f-kbd .kbd-cand')).slice(0, 3).map(e => e.textContent),
+            document.getElementById('f-search-q').value]""")
+        await page.screenshot(path=str(OUT / "shot_search_zhuyin.png"))
+        await page.evaluate("window.__calls = []")
+        await page.click("#f-kbd .kbd-cand:text-is('綠茶')")
+        await page.wait_for_timeout(400)
+        q1 = await page.input_value("#f-search-q")
+        calls = await page.evaluate("window.__calls")
+        await page.click("#f-kbd .kbd-key:text-is('⌫')")
+        q2 = await page.input_value("#f-search-q")
+        await page.click("#f-kbd .kbd-key:text-is('⌫')")
+        for ch in ("ㄒ", "ㄧ", "ㄢ"):
+            await page.click(f"#f-kbd .kbd-key:text-is('{ch}')")
+        await page.click("#f-kbd .kbd-key:has-text('空白')")
+        tone1 = await page.evaluate("""() => [document.querySelector('#f-kbd .kbd-comp').textContent,
+            Array.from(document.querySelectorAll('#f-kbd .kbd-cand')).slice(0, 4).map(e => e.textContent)]""")
+        await page.click("#f-kbd .kbd-key:has-text('空白')")            # 已打聲調再按空白 = 送出第一個候選字
+        q_tone1 = await page.input_value("#f-search-q")
+        await page.click("#f-kbd .kbd-key:text-is('⌫')")
+        if tone1[0] == "ㄒㄧㄢˉ" and "鮮" in tone1[1] and "現" not in tone1[1] and q_tone1 == "先":
+            print("  注音鍵盤：空白鍵 = 一聲（ㄒㄧㄢ＋空白 → 先 鮮 仙…），打了聲調再按空白送出  OK")
+        else:
+            failures.append(f"空白鍵不是一聲：{tone1} {q_tone1!r}")
+        await page.click("#f-kbd .kbd-key:text-is('123')")
+        await page.click("#f-kbd .kbd-key:text-is('4')")
+        q3 = await page.input_value("#f-search-q")
+        await page.click("#f-kbd .kbd-key:text-is('注音')")
+        await page.click("#f-kbd .kbd-key:text-is('完成')")
+        closed = await page.evaluate("document.getElementById('f-kbd').hidden")
+        if (not kb[0] and kb[1] == 41 + 4 and cand[0] == "ㄌㄩˋㄔㄚˊ" and cand[1][0] == "綠茶" and cand[2] == ""
+                and q1 == "綠茶" and has(calls, "search_products", "綠茶", "") and q2 == "綠" and q3 == "4" and closed):
+            print("  搜尋：注音鍵盤＋JSZhuyin 選字（ㄌㄩˋㄔㄚˊ → 綠茶 → 搜尋）、⌫、123  OK")
+        else:
+            failures.append(f"注音鍵盤不對：kb={kb} cand={cand} q1={q1!r} q2={q2!r} q3={q3!r} closed={closed} {calls}")
+        await page.click(".screen.active .navitem[data-tab='promotions']")
         await page.wait_for_timeout(150)
         n_cards = await page.evaluate("document.querySelectorAll('#f-promo-cards .card').length")
         n_cta = await page.evaluate("document.querySelectorAll('#f-promo-cards .card-cta').length")
@@ -291,9 +437,9 @@ async def main():
         await page.wait_for_timeout(150)
         active = await page.evaluate("document.querySelector('.screen.active').id")
         if active == "screen-navigation":
-            print("  優惠：導航去貨架 → 切到找貨  OK")
+            print("  優惠：導航去貨架 → 切到導航頁  OK")
         else:
-            failures.append(f"導航按鈕沒切到找貨：{active}")
+            failures.append(f"導航按鈕沒切到導航頁：{active}")
         await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.screen = 'shopping';
             p.pending_item_barcode = 'PEANUT'; p.pending_item_mode = 'add';
             p.pending_item = {barcode:'PEANUT', name:'花生醬', price:40, list_price:80, total_after:1065,
@@ -308,21 +454,25 @@ async def main():
             failures.append(f"比對中區塊不對：{box!r} / {pct!r}")
         await page.screenshot(path=str(OUT / "shot_shopping_pending.png"))
 
-        # 定位實測模式（app_gui --nav-only）：直接是找貨頁、沒有「關閉導航」，位置文字有座標、航向、最近的標記
+        # 直接模式（app_gui --direct）：全功能（5 個分頁都在），離場畫面多一顆「結束這次購物」
         await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.screen = 'shopping';
-            p.pending_item_barcode = null; p.nav_only = true;
-            p.cart_pos = {x: 0.02, y: 3.74, status: 'anchored', heading: 90, marker: {id: 4, name: '後走道交叉口', age_s: 2.4}};
-            window.APP.showTab('shopping'); window.APP.render(p); })""")
-        await page.wait_for_timeout(200)
-        nav = await page.evaluate("""() => [document.querySelector('.screen.active').id,
-            getComputedStyle(document.querySelector('#screen-navigation .close-btn')).display
-              + getComputedStyle(document.querySelector('#screen-navigation .bottomnav')).display,
-            document.getElementById('f-nav-pos').textContent]""")
-        if nav[0] == "screen-navigation" and nav[1] == "nonenone" and "(0.02, 3.74)" in nav[2] and "航向 90°" in nav[2] and "#4" in nav[2]:
-            print("  定位實測模式：直接找貨頁、沒有關閉導航、顯示座標／航向／標記  OK")
+            p.pending_item_barcode = null; p.direct = true; window.APP.showTab('shopping'); window.APP.render(p); })""")
+        await page.wait_for_timeout(150)
+        tabs = await page.evaluate("""() => Array.from(document.querySelectorAll('#screen-shopping .navitem'))
+            .filter(e => getComputedStyle(e).display !== 'none').map(e => e.dataset.tab).join(',')""")
+        await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.screen = 'exit_confirm'; p.direct = true;
+            window.APP.render(p); })""")
+        await page.wait_for_timeout(100)
+        shown = await page.evaluate("getComputedStyle(document.getElementById('f-direct-end')).display !== 'none'")
+        await page.screenshot(path=str(OUT / "shot_direct_exit.png"))
+        calls = await calls_after("document.getElementById('f-direct-end').click()")
+        await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.screen = 'exit_confirm'; p.direct = false;
+            window.APP.render(p); })""")
+        hidden = await page.evaluate("getComputedStyle(document.getElementById('f-direct-end')).display === 'none'")
+        if tabs == "search,navigation,shopping,promotions,profile" and shown and hidden and has(calls, "end_direct_session"):
+            print("  直接模式：5 個分頁都在；離場畫面有「結束這次購物」（平常模式沒有）  OK")
         else:
-            failures.append(f"定位實測模式不對：{nav}")
-        await page.screenshot(path=str(OUT / "shot_nav_only.png"))
+            failures.append(f"直接模式不對：tabs={tabs} shown={shown} hidden={hidden} {calls}")
         await browser.close()
 
     print("\n" + "=" * 50)

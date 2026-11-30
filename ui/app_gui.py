@@ -24,6 +24,7 @@ SmartCart 觸控 app 的主程式：檢查設定、依序接上四個硬體、�
     python3 -m ui.app_gui --scanner-hint USBKey      # 掃描器裝置名稱關鍵字
     python3 -m ui.app_gui --adapter hci0             # 藍牙介面
     python3 -m ui.app_gui --beacon-timeout 30        # 開機時等 Beacon 的秒數
+    python3 -m ui.app_gui --direct                   # 直接進購物畫面：全功能，但不用登入、不用門口 BLE（--nav-only 是舊名）
 
 退出：右上角 ✕、鍵盤 Esc、終端機 Ctrl+C；卡住就另開終端機 `pkill -f ui.app_gui`。
 """
@@ -35,6 +36,7 @@ import logging
 import os
 import queue
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -99,7 +101,12 @@ logger = logging.getLogger(__name__)
 
 _TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "index.html"
 SCREEN_W = 720
+_SHUTDOWN_GRACE_SEC = 6.0
 SCREEN_H = 1280
+
+
+class _Skip(Exception):
+    """定位實測模式跳過不需要的裝置。"""
 
 
 def _fail(message: str) -> int:
@@ -129,7 +136,11 @@ def _main() -> int:
     parser.add_argument("--adapter", default=None, help="藍牙介面名稱，預設用系統預設（通常 hci0）")
     parser.add_argument("--beacon-timeout", type=float, default=20.0,
                         help="開機時等門口 Beacon 出現的秒數，逾時就不啟動（預設 20）")
+    parser.add_argument("--direct", "--nav-only", dest="direct", action="store_true",
+                        help="直接進購物畫面：掃描器、秤重、定位、導航全功能，但不用登入（訪客、預算 1000）、不用門口 BLE"
+                             "（付款後在離場畫面按「結束這次購物」開下一輪）")
     args = parser.parse_args()
+    direct = args.direct
 
     if not _TEMPLATE_PATH.exists():
         return _fail(f"找不到 {_TEMPLATE_PATH}。用 `python3 tools/build_app_ui.py` 產生。")
@@ -161,12 +172,14 @@ def _main() -> int:
     sm = CartStateMachine(db=db, cart=CartManager(), config=load_state_machine_config(full_cfg))
 
     landmark_cfg = load_landmark_config(full_cfg)
-    try:
-        # 每一筆 Beacon 讀數與判定結果都記錄到 data/gate_logs/（core/gate/recorder.py），
-        # 事後用 python3 -m tools.analyze_gate_log 分析
-        gate_monitor = GateMonitor.from_config(landmark_cfg, recorder=GateRecorder.for_runtime("app"))
-    except ValueError as exc:
-        return _fail(f"門口 Beacon 設定不完整：{exc}")
+    gate_monitor = None
+    if not direct:
+        try:
+            # 每一筆 Beacon 讀數與判定結果都記錄到 data/gate_logs/（core/gate/recorder.py），
+            # 事後用 python3 -m tools.analyze_gate_log 分析
+            gate_monitor = GateMonitor.from_config(landmark_cfg, recorder=GateRecorder.for_runtime("app"))
+        except ValueError as exc:
+            return _fail(f"門口 Beacon 設定不完整：{exc}")
 
     # ------------------------------------------------------------------
     # 四個硬體，任何一個接不上就不啟動
@@ -177,15 +190,24 @@ def _main() -> int:
     ble = None
     camera = None
 
+    shutdown = {"stage": "等視窗關閉"}       # 關閉卡住時，看門狗印出卡在哪一步
+
     def _cleanup() -> None:
         stop_event.set()
-        for dev in (scanner, uart, ble, camera):
+        for name, dev in (("條碼掃描器", scanner), ("UART", uart), ("藍牙", ble), ("前方相機", camera)):
             if dev is not None:
+                shutdown["stage"] = f"停止{name}"
                 try:
                     dev.stop()
                 except Exception:  # noqa: BLE001
                     pass
-        gate_monitor.close()
+        if gate_monitor is not None:
+            shutdown["stage"] = "關閉門口記錄"
+            gate_monitor.close()
+        shutdown["stage"] = "完成"
+
+    n_dev = 3 if direct else 4
+    step = iter(range(1, n_dev + 1))
 
     # 1) 條碼掃描器
     try:
@@ -194,7 +216,7 @@ def _main() -> int:
         scanner = BarcodeScanner(device_name_hint=args.scanner_hint, out_queue=queue.Queue(),
                                  key_timeout_sec=float(full_cfg.get("barcode_scanner", {}).get("key_timeout_sec", 0.1)))
         scanner.start()
-        print(f"[1/4] 條碼掃描器已連上（裝置名稱關鍵字：{args.scanner_hint!r}）")
+        print(f"[{next(step)}/{n_dev}] 條碼掃描器已連上（裝置名稱關鍵字：{args.scanner_hint!r}）")
     except Exception as exc:  # noqa: BLE001
         _cleanup()
         return _fail(
@@ -215,7 +237,7 @@ def _main() -> int:
             time.sleep(0.1)
         if uart.out_queue.empty():
             raise RuntimeError(f"序列埠開起來了，但 5 秒內沒有收到任何合法封包（{uart.port}）")
-        print(f"[2/4] UART 已連上並收到封包（{args.port} @ {args.baud}）")
+        print(f"[{next(step)}/{n_dev}] UART 已連上並收到封包（{uart.port}）")
     except Exception as exc:  # noqa: BLE001
         _cleanup()
         return _fail(
@@ -225,8 +247,10 @@ def _main() -> int:
             "  3) 單獨測一次：python3 -m drivers.uart_receiver --port " + str(uart.port)
         )
 
-    # 3) BLE 門口 Beacon
+    # 3) BLE 門口 Beacon（--direct 不用）
     try:
+        if direct:
+            raise _Skip
         from drivers.ble_beacon_scanner import (
             BleBeaconScanner,
             load_beacon_identity_map,
@@ -244,7 +268,9 @@ def _main() -> int:
             [gate_monitor.inside_beacon_id, gate_monitor.outside_beacon_id],
             timeout_sec=args.beacon_timeout,
         )
-        print(f"[3/4] 門口 Beacon 都掃到了。{gate_monitor.describe()}")
+        print(f"[{next(step)}/{n_dev}] 門口 Beacon 都掃到了。{gate_monitor.describe()}")
+    except _Skip:
+        pass
     except Exception as exc:  # noqa: BLE001
         _cleanup()
         return _fail(
@@ -262,9 +288,10 @@ def _main() -> int:
 
         camera = FrontCamera(full_cfg.get("camera", {}), proc_width=int(vision_cfg["proc_width"]),
                              undistort_alpha=float(vision_cfg["undistort_alpha"]))
-        anchor_detector = AnchorDetector(vision_cfg["anchor_marker_id"], vision_cfg["anchor_marker_size_m"], camera.K)
-        print(f"[4/4] 前方相機已開（處理 {camera.size[0]}x{camera.size[1]}，"
-              f"定位點標記 #{vision_cfg['anchor_marker_id']}、邊長 {vision_cfg['anchor_marker_size_m']} m）")
+        marker_ids = [m["id"] for m in store_layout.markers(store_layout.load(full_cfg.get("store")))]
+        anchor_detector = AnchorDetector(marker_ids, vision_cfg["anchor_marker_size_m"], camera.K)
+        print(f"[{next(step)}/{n_dev}] 前方相機已開（處理 {camera.size[0]}x{camera.size[1]}，"
+              f"定位標記 #{'、#'.join(map(str, marker_ids))}、邊長 {vision_cfg['anchor_marker_size_m']} m）")
     except Exception as exc:  # noqa: BLE001
         _cleanup()
         return _fail(
@@ -277,8 +304,10 @@ def _main() -> int:
     # ------------------------------------------------------------------
     window_holder: dict = {"window": None}
     bridge = Bridge(db=db, sm=sm, window_holder=window_holder,
-                    gate_side=lambda: gate_monitor.snapshot()["dominant"], store=full_cfg.get("store"),
-                    vision=vision_cfg)
+                    gate_side=(None if gate_monitor is None else lambda: gate_monitor.snapshot()["dominant"]),
+                    store=full_cfg.get("store"), vision=vision_cfg)
+    if direct:
+        bridge.start_direct()
     # 里程計（光流 + IMU，參數是 tools/calibrate_optical_flow.py 在長廊校正寫回的）→ 找貨頁的推車位置
     odo_cfg = full_cfg.get("odometry", {})
     if odo_cfg.get("optical_flow_px_to_mm", 1.0) == 1.0:
@@ -301,13 +330,14 @@ def _main() -> int:
     threads = [
         workers.TimeoutTicker(bridge, stop_event),
         workers.StatePusher(bridge, stop_event),
-        workers.BarcodeConsumer(bridge, scanner, stop_event),
         workers.UartConsumer(bridge, uart, gate_monitor, weight_offset, weight_scale, uart.stale_data_timeout_sec,
                              stop_event, odometry=odometry),
         workers.PosPusher(bridge, stop_event),
         workers.VisionConsumer(bridge, camera, anchor_detector, vision_cfg, stop_event),
-        workers.GateConsumer(bridge, ble, gate_monitor, stop_event),
+        workers.BarcodeConsumer(bridge, scanner, stop_event),
     ]
+    if not direct:
+        threads.append(workers.GateConsumer(bridge, ble, gate_monitor, stop_event))
 
     def on_loaded():
         for t in threads:
@@ -315,18 +345,51 @@ def _main() -> int:
 
     window.events.loaded += on_loaded
 
-    # Esc 鍵跟畫面右上角 ✕ 按鈕都能正常退出；Ctrl+C 在終端機也要能乾淨結束
-    # （GTK 主迴圈預設會吃掉 SIGINT）。
-    signal.signal(signal.SIGINT, lambda *_: window.destroy())
+    # 關閉：Esc、畫面右上角 ✕、視窗本身的 ✕ 都會關掉視窗 → webview.start() 返回 → 停止裝置 → 結束行程。
+    # 視窗一關就叫背景執行緒停下（不要再往已經關掉的視窗推畫面），並啟動看門狗：某個裝置的 stop() 卡住、
+    # GTK 主迴圈沒有返回、或有第三方套件留下非 daemon 的執行緒，超過 _SHUTDOWN_GRACE_SEC 秒就強制結束，
+    # 終端機一定拿得回提示字元。
+    def _on_closed() -> None:
+        stop_event.set()
+
+        def _watchdog() -> None:
+            time.sleep(_SHUTDOWN_GRACE_SEC)
+            print(f"\n[警告] 關閉超過 {_SHUTDOWN_GRACE_SEC:.0f} 秒還沒結束（卡在：{shutdown['stage']}），強制結束。",
+                  flush=True)
+            os._exit(0)
+
+        threading.Thread(target=_watchdog, name="ShutdownWatchdog", daemon=True).start()
+
+    window.events.closed += _on_closed
+
+    # Ctrl+C（GTK 主迴圈預設會吃掉 SIGINT）：第一次關視窗、照正常流程結束；第二次直接結束
+    sigint = {"n": 0}
+
+    def _on_sigint(*_):
+        sigint["n"] += 1
+        if sigint["n"] >= 2:
+            os._exit(130)
+        window.destroy()
+
+    signal.signal(signal.SIGINT, _on_sigint)
 
     if _RENDER_ENV_CHANGED:
         print("[提醒] 忽略終端機殘留的繪圖設定（app 固定用 GPU 繪製、關 DMA-BUF）："
               + "、".join(_RENDER_ENV_CHANGED))
-    print(f"\n四個硬體都就緒。視窗 {SCREEN_W}x{SCREEN_H}，右上角 DEV 診斷面板 / ✕ 退出。\n")
+    print(f"\n{'直接模式：掃描器、UART、前方相機' if direct else '四個硬體都'}就緒。"
+          f"視窗 {SCREEN_W}x{SCREEN_H}，右上角 DEV 診斷面板 / ✕ 退出。\n")
     webview.start()
+    print("視窗已關閉，停止裝置……", flush=True)
     _cleanup()
+    print("已結束。", flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(_main())
+    code = _main()
+    # 用 os._exit 結束：picamera2、GTK 之類的套件可能留下非 daemon 的執行緒，正常 exit 會一直等它們，
+    # 終端機就卡住拿不回提示字元。該停的裝置 _cleanup() 都停過了。
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
