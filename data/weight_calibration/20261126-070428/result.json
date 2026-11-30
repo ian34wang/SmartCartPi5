@@ -1,0 +1,193 @@
+{
+  "verdict": "不夠",
+  "error": null,
+  "offset": -35936.944172599484,
+  "scale": 288.0077259102143,
+  "sigma_static_g": 1.3424339186377934,
+  "zero_drift_g": -182.86488611912674,
+  "points": [
+    {
+      "label": "zero_start",
+      "mass_g": 0.0,
+      "level_raw": -2468.0,
+      "sigma_raw": 421.05839999999995,
+      "n": 108,
+      "residual_g": 116.20849429238349,
+      "drift_raw": 591.5
+    },
+    {
+      "label": "load_1",
+      "mass_g": 2000.0,
+      "level_raw": 537516,
+      "sigma_raw": 858.4254,
+      "n": 111,
+      "residual_g": -8.897357318213006,
+      "drift_raw": -1105.0
+    },
+    {
+      "label": "load_2",
+      "mass_g": 265.0,
+      "level_raw": 30053,
+      "sigma_raw": 87.4734,
+      "n": 107,
+      "residual_g": -35.87439594182382,
+      "drift_raw": 113.5
+    },
+    {
+      "label": "load_3",
+      "mass_g": 272.0,
+      "level_raw": 35439.0,
+      "sigma_raw": 265.3854,
+      "n": 110,
+      "residual_g": -24.173508724377896,
+      "drift_raw": 348
+    },
+    {
+      "label": "load_4",
+      "mass_g": 574.0,
+      "level_raw": 150024,
+      "sigma_raw": 152.7078,
+      "n": 111,
+      "residual_g": 71.68040174926549,
+      "drift_raw": 67.0
+    },
+    {
+      "label": "load_5",
+      "mass_g": 139.0,
+      "level_raw": -10963.0,
+      "sigma_raw": 103.0407,
+      "n": 108,
+      "residual_g": -52.28724223049123,
+      "drift_raw": 135.5
+    },
+    {
+      "label": "zero_end",
+      "mass_g": 0.0,
+      "level_raw": -55134.5,
+      "sigma_raw": 86.73209999999999,
+      "n": 108,
+      "residual_g": -66.65639182674325,
+      "drift_raw": 95.0
+    }
+  ],
+  "push": {
+    "n": 305,
+    "max_abs_g": 45.43628112281796,
+    "p99_abs_g": 43.99881968426938,
+    "std_g": 13.585214164746258
+  },
+  "t_min": 29,
+  "t_rec": 44,
+  "drops": [
+    {
+      "label": "drop_1",
+      "mass_g": 308.0,
+      "outcome": "判成重量不符",
+      "commit_after_sec": null,
+      "overshoot_g": 83.48734369541177,
+      "extra_alerts": 0,
+      "detail": "放入前 -104.5 g → 穩定後 290.0 g（變化 +394.5 g，砝碼 308 g）；條碼 CAL-ITEM：預期重量變化 +308.0±30.8g，實測 +404.9g，超出容差上限（可能拿了不只一件，或拿錯商品）"
+    },
+    {
+      "label": "drop_2",
+      "mass_g": 308.0,
+      "outcome": "判成重量不符",
+      "commit_after_sec": null,
+      "overshoot_g": 28.481874831917764,
+      "extra_alerts": 0,
+      "detail": "放入前 -67.8 g → 穩定後 286.7 g（變化 +354.6 g，砝碼 308 g）；條碼 CAL-ITEM：預期重量變化 +308.0±30.8g，實測 +367.7g，超出容差上限（可能拿了不只一件，或拿錯商品）"
+    },
+    {
+      "label": "drop_3",
+      "mass_g": 308.0,
+      "outcome": "正常加入",
+      "commit_after_sec": 2.3085527420043945,
+      "overshoot_g": 95.5981299216374,
+      "extra_alerts": 0,
+      "detail": "放入前 -63.2 g → 穩定後 276.7 g（變化 +339.9 g，砝碼 308 g）"
+    }
+  ],
+  "settle_window_sec": 0.2,
+  "settle_band_g": 9.0,
+  "settle_table": [
+    {
+      "window": 0.0,
+      "t_min": 27,
+      "t_rec": 41,
+      "t_reason": "推車震動 1.5·T_min = 41、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": 1.9524413347244263
+    },
+    {
+      "window": 0.2,
+      "t_min": 29,
+      "t_rec": 44,
+      "t_reason": "推車震動 1.5·T_min = 44、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 1,
+      "n": 3,
+      "latency": 2.3085527420043945
+    },
+    {
+      "window": 0.3,
+      "t_min": 31,
+      "t_rec": 47,
+      "t_reason": "推車震動 1.5·T_min = 47、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.4,
+      "t_min": 30,
+      "t_rec": 45,
+      "t_reason": "推車震動 1.5·T_min = 45、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.5,
+      "t_min": 30,
+      "t_rec": 45,
+      "t_reason": "推車震動 1.5·T_min = 45、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.6,
+      "t_min": 23,
+      "t_rec": 35,
+      "t_reason": "推車震動 1.5·T_min = 35、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.8,
+      "t_min": 12,
+      "t_rec": 18,
+      "t_reason": "推車震動 1.5·T_min = 18、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（推車震動 1.5·T_min）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 1.0,
+      "t_min": 5,
+      "t_rec": 10,
+      "t_reason": "推車震動 1.5·T_min = 8、靜止雜訊 6σ_s = 9、人為下限 T_floor = 10，取最大的（人為下限 T_floor）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    }
+  ],
+  "light_products": [],
+  "issues": [
+    "線性殘差最大 116.2 g，超過 10.0 g。可能是秤真的不線性、砝碼的標示重量不準，或放的位置不同讀數不同。分辨方法：把 139 g 和 2000 g 一起放上去錄一點（2139 g）——如果讀數的增加量剛好等於兩個各自增加量的和，秤是線性的，問題在砝碼標示。",
+    "拿掉砝碼後零點差了 -182.9 g（潛變或機構沒回位）。",
+    "放入測試 2/3 趟不正常（見逐趟結果）。",
+    "等穩定的時間試到 1 秒都還有不正常的放入——看逐趟結果：是不是放的時候手一直碰著、放完又去動它，或錄音在讀數穩定前就結束了。offset、scale 本身不受影響，仍可寫回。"
+  ]
+}

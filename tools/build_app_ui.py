@@ -332,7 +332,7 @@ def patch_shopping(body):
 
     body = re.sub(
         r'<div class="item-row">.*?</div>\s*<div class="item-row">.*?</div>\s*<div class="item-row">.*?</div>',
-        '<div id="f-cart-items"></div>',
+        '<div id="f-cart-items"></div><div id="f-cart-discounts"></div>',
         body,
         flags=re.S,
     )
@@ -383,10 +383,23 @@ def patch_promotions(body):
         '<button class="back-btn">← 返回購物車</button>',
         '<button class="back-btn" onclick="APP.showTab(\'shopping\')">← 返回購物車</button>',
     )
-    # 2026-11-23：卡片改由 render() 依 payload.promotions 產生（特價、搭配、依偏好與預算推薦），
-    # 不再是寫死的範例。
-    body = must_replace(body, "即時專屬優惠與綠色惜食推薦", "專屬優惠與推薦")
-    body = replace_balanced_div(body, '<div class="cards">', '<div class="cards" id="f-promo-cards" style="overflow:auto;"></div>')
+    # 2026-11-30：上方三個分頁 [ 個人推薦 ][ AI 助理 ][ 促銷活動 ]，內容由 render() 依 payload.promotions 產生
+    body = must_replace(body, "即時專屬優惠與綠色惜食推薦", "優惠")
+    body = body.replace('<button class="back-btn" onclick="APP.showTab(\'shopping\')">← 返回購物車</button>', '')
+    body = replace_balanced_div(
+        body, '<div class="cards">',
+        '<div class="promo-tabs">'
+        '<div class="promo-tab" data-ptab="personal" onclick="APP.promoTab(\'personal\')">個人推薦</div>'
+        '<div class="promo-tab" data-ptab="ai" onclick="APP.promoTab(\'ai\')">AI 助理</div>'
+        '<div class="promo-tab" data-ptab="events" onclick="APP.promoTab(\'events\')">促銷活動</div></div>\n'
+        '<div class="cards" id="f-promo-cards" style="overflow:auto;"></div>\n'
+        # AI 助理分頁是固定的版面（輸入框、注音鍵盤不能每次推送都重畫），只有對話區由 render() 更新
+        '<div class="ai-panel" id="f-ai-panel" hidden>'
+        '<div class="ai-msgs" id="f-ai-msgs"></div>'
+        '<div class="ai-foot"><div class="ai-quick" id="f-ai-quick"></div>'
+        '<div class="ai-input"><input id="f-ai-q" class="ai-field" type="text" inputmode="none" placeholder="問問 AI…" autocomplete="off">'
+        '<button class="act-btn primary" onclick="APP.aiSend()">送出</button></div></div>'
+        '<div class="kbd" id="f-ai-kbd" hidden></div></div>')
     body = patch_nth_open_tags(
         body,
         r'<div class="navitem( active)?( nav-badge)?">',
@@ -564,7 +577,7 @@ def patch_search(body):
         '  <div class="search-input"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#777" '
         'stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>'
         '<input id="f-search-q" type="text" inputmode="none" placeholder="商品名稱、條碼、成分" autocomplete="off"></div>\n'
-        '  <button class="close-btn" onclick="APP.toggleKbd()">注音</button>\n'
+        '  <button class="close-btn" onclick="APP.toggleKbd(undefined, \'search\')">注音</button>\n'
         '  <button class="close-btn" onclick="APP.searchClear()">清除</button>\n'
         '</div>\n'
         '<div class="scope-row" id="f-search-scopes"></div>\n'
@@ -692,6 +705,59 @@ TEMPLATE = r"""<!doctype html>
                       font-size:22px; line-height:1; font-family:inherit; }
   .qty-box .qty-num { min-width:30px; text-align:center; font-size:22px; font-weight:700; }
   #screen-shopping .scroll-body { overflow-y:auto !important; }
+
+  /* 優惠頁（2026-11-30）：[ 個人推薦 ][ AI 助理 ][ 促銷活動 ] */
+  .promo-tabs { display:flex; border-bottom:2px dashed #1a1a1a; }
+  .promo-tab { flex:1; text-align:center; padding:14px 0 12px; font-size:22px; color:#777; border-bottom:4px solid transparent; }
+  .promo-tab.active { color:#1a1a1a; font-weight:700; border-bottom-color:#1a1a1a; }
+  #f-promo-cards { gap:12px !important; }
+  .promo-sample { font-size:15px; color:#a15c00; border:1.5px dashed #a15c00; border-radius:8px; padding:6px 10px; }
+  .promo-sum { font-size:20px; padding:4px 2px; }
+  .promo-sum b { font-size:26px; }
+  .promo-sec { font-size:20px; font-weight:700; margin-top:8px; display:flex; align-items:center; gap:8px; }
+  .promo-sec .sub { font-size:15px; font-weight:400; color:#777; }
+  .pcard { border:2.5px solid #1a1a1a; border-radius:10px; padding:14px 16px; }
+  .pcard.applied { border-style:solid; background:#f4f2ec; }
+  .pcard-head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+  .pcard-kind { display:inline-block; font-size:14px; border:1.5px solid #1a1a1a; border-radius:10px; padding:0 8px; margin-bottom:4px; }
+  .pcard-title { font-size:22px; font-weight:700; }
+  .pcard-detail { font-size:17px; color:#444; margin-top:4px; line-height:1.5; }
+  .pcard-saved { font-size:24px; font-weight:700; white-space:nowrap; }
+  .pcard-period { font-size:15px; color:#777; white-space:nowrap; }
+  .pbar { height:10px; border:2px solid #1a1a1a; border-radius:6px; margin-top:8px; overflow:hidden; }
+  .pbar > div { height:100%; background:#1a1a1a; }
+  .pp-row { display:flex; align-items:center; gap:8px; margin-top:8px; padding-top:8px; border-top:1px dashed #bbb; }
+  .pp-row .pp-name { flex:1; min-width:0; font-size:17px; }
+  .pp-row .act-btn { font-size:16px; padding:6px 10px; }
+  .ai-panel { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .ai-panel[hidden], #f-promo-cards[hidden] { display:none !important; }
+  .ai-intro { font-size:17px; color:#555; line-height:1.6; }
+  .ai-msgs { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding:16px 22px; }
+  .ai-foot { display:flex; flex-direction:column; gap:10px; border-top:2px dashed #1a1a1a; padding:12px 22px; }
+  .ai-msg.thinking { color:#777; font-style:italic; }
+  .ai-err { color:#b00020; font-size:17px; border:1.5px solid #b00020; border-radius:8px; padding:8px 10px; }
+  .ai-quick .scope-chip:active { background:#1a1a1a; color:#fff; }
+  .ai-msg { max-width:85%; font-size:18px; line-height:1.5; padding:10px 12px; border-radius:12px; }
+  .ai-msg.user { align-self:flex-end; background:#1a1a1a; color:#fff; border-bottom-right-radius:3px; }
+  .ai-msg.ai { align-self:flex-start; background:#f1efe9; border:1.5px solid #1a1a1a; border-bottom-left-radius:3px; }
+  .ai-msg.user, .ai-msg .plain { white-space:pre-wrap; }
+  .ai-msg.md > :first-child { margin-top:0; }
+  .ai-msg.md > :last-child { margin-bottom:0; }
+  .ai-msg.md p { margin:0 0 8px; }
+  .ai-msg.md ul, .ai-msg.md ol { margin:4px 0 8px; padding-left:24px; }
+  .ai-msg.md li { margin:2px 0; }
+  .ai-msg.md h1, .ai-msg.md h2, .ai-msg.md h3, .ai-msg.md h4 { font-size:19px; margin:10px 0 6px; }
+  .ai-msg.md strong { font-weight:700; }
+  .ai-msg.md code { font-family:monospace; font-size:16px; background:#e4e1d9; padding:0 4px; border-radius:4px; }
+  .ai-msg.md table { border-collapse:collapse; margin:6px 0; font-size:16px; }
+  .ai-msg.md th, .ai-msg.md td { border:1.5px solid #1a1a1a; padding:3px 8px; text-align:left; }
+  .ai-msg.md th { background:#e4e1d9; }
+  .ai-msg.md hr { border:none; border-top:1.5px dashed #1a1a1a; margin:8px 0; }
+  .ai-quick { display:flex; gap:8px; flex-wrap:wrap; }
+  .ai-quick .scope-chip { font-size:16px; padding:5px 12px; }
+  .ai-input { display:flex; gap:8px; }
+  .ai-input .ai-field { flex:1; min-width:0; border:2px solid #1a1a1a; border-radius:20px; padding:8px 14px; font-size:18px;
+                        color:#1a1a1a; background:#fff; font-family:inherit; outline:none; }
   .kbd { display:grid; grid-template-columns:repeat(11, 1fr); gap:5px; padding:8px 10px 10px; border-top:2px dashed #1a1a1a;
          background:#f1efe9; }
   .kbd-cands { grid-column:1 / -1; display:flex; gap:6px; align-items:center; overflow-x:auto; min-height:52px; white-space:nowrap; }
@@ -707,6 +773,7 @@ TEMPLATE = r"""<!doctype html>
   .kbd-key.ok { background:#1a1a1a; color:#fff; font-size:20px; }
   .kbd-key.span2 { grid-column:span 2; } .kbd-key.span3 { grid-column:span 3; } .kbd-key.span4 { grid-column:span 4; }
   .title-sub { font-size:17px; font-weight:400; color:#777; margin-left:10px; }
+  #f-cart-discounts .disc-line { display:flex; justify-content:flex-end; font-size:18px; padding:4px 0; color:#1a1a1a; }
   .list-actions { display:flex; gap:10px; justify-content:flex-end; margin-top:10px; }
   .checkout-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 22px;
                   border-top:2px dashed #1a1a1a; font-size:20px; background:#fdfcf9; }
@@ -836,6 +903,9 @@ TEMPLATE = r"""<!doctype html>
 <script src="vendor/jszhuyin/storage.js"></script>
 <script src="vendor/jszhuyin/jszhuyin.js"></script>
 <script src="vendor/jszhuyin/jszhuyin_data.js"></script>
+<!-- 第三方：AI 回覆的 Markdown 轉 HTML（marked，MIT）＋過濾危險標籤（DOMPurify，Apache-2.0／MPL-2.0） -->
+<script src="vendor/marked/marked.umd.js"></script>
+<script src="vendor/dompurify/purify.min.js"></script>
 <script>
 (function () {
   "use strict";
@@ -1106,6 +1176,21 @@ TEMPLATE = r"""<!doctype html>
     });
   }
   var searchScope = "", searchTimer = null, searchSeq = 0;
+  // 折扣明細：單品特價（原價合計 − 小計）＋ 每個優惠規則（組合、多件、滿額）
+  function discountLines(p, withSingle) {
+    var out = "";
+    var single = (p.cart_list_total || 0) - (p.cart_subtotal || 0);
+    if (withSingle && single > 0.005) out += '<div>特價折抵 = −' + money(single) + '</div>';
+    (p.cart_discounts || []).forEach(function (d) {
+      out += '<div class="disc-line">' + esc(d.kind_name) + "：" + esc(d.title) + (d.times > 1 ? " ×" + d.times : "") +
+        ' = −' + money(d.saved) + '</div>';
+    });
+    return out;
+  }
+  function zhe(pct) {                // 折扣百分比 → 臺灣說法：20 → 8 折、15 → 8.5 折
+    var z = Math.round((100 - pct) / 10 * 10) / 10;
+    return (z % 1 === 0 ? z.toFixed(0) : z.toFixed(1).replace(/0$/, "")) + " 折";
+  }
   function priceHtml(p) {
     return (p.list_price > p.price + 0.005 ? '<span class="price-old">' + money(p.list_price) + '</span>' : "") + money(p.price);
   }
@@ -1163,6 +1248,12 @@ TEMPLATE = r"""<!doctype html>
   // 上排顯示正在拼的注音與候選字，點候選字（或按完成）才把字放進搜尋框。「123」切數字（搜條碼）。
   var DACHEN_ROWS = ["ㄅㄉˇˋㄓˊ˙ㄚㄞㄢㄦ", "ㄆㄊㄍㄐㄔㄗㄧㄛㄟㄣ", "ㄇㄋㄎㄑㄕㄘㄨㄜㄠㄤ", "ㄈㄌㄏㄒㄖㄙㄩㄝㄡㄥ"];
   var kbdMode = "zy", jz = null, jzComp = "", jzCands = [];
+  // 同一組鍵盤給兩個輸入框用：搜尋框（打字就搜）、AI 助理的問題框（按送出才問）
+  var KBD = {
+    search: {input: "f-search-q", box: "f-kbd", onChange: function () { scheduleSearch(); }},
+    ai: {input: "f-ai-q", box: "f-ai-kbd", onChange: function () {}},
+  };
+  var kbdT = KBD.search;
   function zhuyinEngine() {
     if (jz) return jz;
     if (!window.JSZhuyin || !window.JSZHUYIN_DATA_B64) {
@@ -1176,7 +1267,7 @@ TEMPLATE = r"""<!doctype html>
     jz.oncompositionupdate = function (t) { jzComp = t || ""; renderCands(); };
     jz.oncompositionend = function (t) {
       jzComp = "";
-      if (t) { document.getElementById("f-search-q").value += t; scheduleSearch(); }
+      if (t) { document.getElementById(kbdT.input).value += t; kbdT.onChange(); }
       renderCands();
     };
     jz.load(u8.buffer);
@@ -1194,7 +1285,7 @@ TEMPLATE = r"""<!doctype html>
       }).join("") : "");
   }
   function renderKbd() {
-    var el = document.getElementById("f-kbd");
+    var el = document.getElementById(kbdT.box);
     if (!el) return;
     var html = '<div class="kbd-cands" id="f-kbd-cands"></div>';
     if (kbdMode === "zy") {
@@ -1213,8 +1304,14 @@ TEMPLATE = r"""<!doctype html>
     renderCands();
   }
   function commitComposition() { if (jz && jzComp) jz.handleKey("Enter"); }
-  function toggleKbd(show) {
-    var el = document.getElementById("f-kbd");
+  function toggleKbd(show, which) {
+    if (which && KBD[which] !== kbdT) {          // 換輸入框：先把另一組收起來
+      commitComposition();
+      var old = document.getElementById(kbdT.box);
+      if (old) { old.hidden = true; old.innerHTML = ""; }
+      kbdT = KBD[which];
+    }
+    var el = document.getElementById(kbdT.box);
     if (!el) return;
     if (show === undefined) show = el.hidden;
     if (show) { zhuyinEngine(); renderKbd(); } else { commitComposition(); }
@@ -1222,7 +1319,7 @@ TEMPLATE = r"""<!doctype html>
   }
   var TONE_MARKS = "ˉˊˇˋ˙";
   function kbdType(ch) {
-    var q = document.getElementById("f-search-q");
+    var q = document.getElementById(kbdT.input);
     if (kbdMode === "zy" && ch === " " && jzComp) {
       // 空白鍵跟新酷音／微軟注音一樣：拼到一半 = 一聲（JSZhuyin 的一聲是「ˉ」，它把空白當成送出）；
       // 已經打了聲調 = 送出第一個候選字
@@ -1236,14 +1333,14 @@ TEMPLATE = r"""<!doctype html>
     }
     commitComposition();
     q.value += ch;
-    scheduleSearch();
+    kbdT.onChange();
   }
   function kbdPick(i) { if (jz && jzCands[i]) jz.selectCandidate(jzCands[i]); }
   function kbdBack() {
     if (jz && jzComp) { jz.handleKey("Backspace"); return; }
-    var q = document.getElementById("f-search-q");
+    var q = document.getElementById(kbdT.input);
     q.value = Array.from(q.value).slice(0, -1).join("");
-    scheduleSearch();
+    kbdT.onChange();
   }
   function kbdSwitch() { commitComposition(); kbdMode = kbdMode === "zy" ? "num" : "zy"; renderKbd(); }
 
@@ -1328,7 +1425,7 @@ TEMPLATE = r"""<!doctype html>
     if (!d || !el) return;
     var bc = esc(d.barcode).replace(/'/g, "\\'");
     var lines = [
-      "價格：" + priceHtml(d) + (d.discount_pct ? "（" + (100 - d.discount_pct) + " 折）" : ""),
+      "價格：" + priceHtml(d) + (d.discount_pct ? "（" + zhe(d.discount_pct) + "）" : ""),
       "位置：" + (d.shelf_text ? esc(d.shelf_text) + "（" + esc(d.shelf) + "）" : "沒有設定貨架位置，沒辦法導航"),
       "條碼：" + esc(d.barcode) + "　·　約 " + d.weight_g + " g",
     ];
@@ -1348,22 +1445,107 @@ TEMPLATE = r"""<!doctype html>
       (d.shelf ? '<button class="act-btn" onclick="APP.navTo(\'' + bc + '\')">導航</button>' : "") + '</div>';
   }
 
+  // 優惠頁：[ 個人推薦 ][ 促銷活動 ]
+  var promoTabId = "personal";
+  function promoTab(id) { promoTabId = id; if (lastState) renderPromos(lastState); }
+  function promoProducts(list) {
+    return (list || []).map(function (p) {
+      var bc = esc(p.barcode).replace(/'/g, "\\'");
+      return '<div class="pp-row"><span class="pp-name">' + esc(p.name) + "　" + money(p.price) +
+        (p.shelf_text ? '<span class="muted">　' + esc(p.shelf_text) + '</span>' : "") +
+        (p.health ? '<br><span class="item-sub warn">⚠ ' + esc(p.health) + '</span>' : "") + '</span>' +
+        (p.can_nav ? '<button class="act-btn" onclick="APP.navTo(\'' + bc + '\')">導航</button>' : "") +
+        '<button class="act-btn primary" onclick="APP.listAdd(\'' + bc + '\')">＋清單</button></div>';
+    }).join("");
+  }
+  // AI 助理：對話區（有變才重畫，捲到最下面）、快捷問題
+  var aiSig = "";
+  // AI 回覆是 Markdown：marked 轉 HTML，DOMPurify 濾掉 script／事件屬性；第三方沒載入就退回純文字
+  // 連結點了會讓 webview 跳離 app、圖片在離線機台也載不到 → 拿掉標籤（DOMPurify 會保留裡面的文字）
+  var MD_PURIFY = {FORBID_TAGS: ["a", "img", "style", "form", "input", "button", "iframe", "video", "audio"]};
+  function mdHtml(text) {
+    text = text || "";
+    if (window.marked && window.DOMPurify) {
+      try { return DOMPurify.sanitize(marked.parse(text, {gfm: true, breaks: true}), MD_PURIFY); } catch (e) {}
+    }
+    return '<span class="plain">' + esc(text) + '</span>';
+  }
+  function renderAi(ai) {
+    var msgs = ai.messages || [];
+    var sig = msgs.length + "|" + (ai.busy ? 1 : 0) + "|" + (ai.error || "");
+    var quick = document.getElementById("f-ai-quick");
+    if (quick && !quick.childElementCount) quick.innerHTML = (ai.quick || []).map(function (q) {
+      return '<div class="scope-chip" onclick="APP.aiAsk(this.textContent)">' + esc(q) + '</div>';
+    }).join("");
+    if (sig === aiSig) return;
+    aiSig = sig;
+    var el = document.getElementById("f-ai-msgs");
+    if (!el) return;
+    el.innerHTML = '<div class="ai-intro">問我食譜、商品怎麼用，或請我檢查購物車和清單有沒有漏買、有沒有更划算的優惠。' +
+      '我會查店裡的商品，你同意的話也能幫你加進清單、開始導航。</div>' +
+      msgs.map(function (m) {
+        return (m.role === "user" ? '<div class="ai-msg user">' + esc(m.text) + '</div>'
+                                  : '<div class="ai-msg ai md">' + mdHtml(m.text) + '</div>') +
+          (m.products && m.products.length ? '<div>' + promoProducts(m.products) + '</div>' : "");
+      }).join("") +
+      (ai.busy ? '<div class="ai-msg ai thinking">思考中…（會查商品、看你的購物車）</div>' : "") +
+      (ai.error ? '<div class="ai-err">' + esc(ai.error) + '</div>' : "");
+    el.scrollTop = el.scrollHeight;
+  }
+  function aiAsk(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    callApi("ai_ask", text);
+  }
+  function aiSend() {
+    commitComposition();
+    var q = document.getElementById("f-ai-q");
+    var text = q.value;
+    q.value = "";
+    toggleKbd(false);
+    aiAsk(text);
+  }
+  function promoCard(c, applied) {
+    return '<div class="pcard' + (applied ? " applied" : "") + '"><div class="pcard-head"><div>' +
+      '<div class="pcard-kind">' + esc(c.kind_name) + '</div><div class="pcard-title">' + (applied ? "✓ " : "") + esc(c.title) + '</div>' +
+      '<div class="pcard-detail">' + esc(c.detail) + '</div></div>' +
+      '<div class="pcard-saved">' + (applied ? "−" : "省 ") + money(c.saved) + '</div></div>' +
+      (c.progress !== undefined ? '<div class="pbar"><div style="width:' + Math.round(c.progress * 100) + '%"></div></div>' : "") +
+      promoProducts(c.products) + '</div>';
+  }
   function renderPromos(payload) {
     var el = document.getElementById("f-promo-cards");
     if (!el) return;
-    var cards = payload.promotions || [];
-    if (!cards.length) {
-      el.innerHTML = '<div class="card"><div class="card-body">目前沒有優惠或推薦。店家可以用 ' +
-        'python3 -m tools.product_admin meta 幫商品設定折扣、搭配與貨架位置。</div></div>';
-      return;
+    document.querySelectorAll("#screen-promotions .promo-tab").forEach(function (t) {
+      t.classList.toggle("active", t.dataset.ptab === promoTabId);
+    });
+    var pr = payload.promotions || {};
+    var aiPanel = document.getElementById("f-ai-panel");
+    el.hidden = promoTabId === "ai";
+    if (aiPanel) aiPanel.hidden = promoTabId !== "ai";
+    if (promoTabId === "ai") { renderAi(pr.ai || {}); return; }
+    if (kbdT === KBD.ai) toggleKbd(false);
+    var html = "";
+    if (promoTabId === "personal") {
+      var me = pr.personal;
+      if (!me) { el.innerHTML = '<div class="empty-hint">商品資料庫是空的</div>'; return; }
+      if (!me.applied.length && !me.near.length) {
+        el.innerHTML = '<div class="empty-hint">還沒有可以用的優惠<br>店家用 python3 -m tools.product_admin promo-add 新增滿額、組合、多件優惠</div>';
+        return;
+      }
+      html += '<div class="promo-sum">本次已省 <b>' + money(me.saved) + '</b>　·　還有 ' + me.near.length + ' 個優惠差一點</div>';
+      if (me.applied.length) html += '<div class="promo-sec">已套用</div>' + me.applied.map(function (c) { return promoCard(c, true); }).join("");
+      if (me.near.length) html += '<div class="promo-sec">差一點就能用<span class="sub">依「省下的錢 ÷ 還要多花的錢」排序</span></div>' +
+        me.near.map(function (c) { return promoCard(c, false); }).join("");
+    } else {
+      var ev = pr.events || [];
+      html += ev.length ? ev.map(function (c) {
+        return '<div class="pcard"><div class="pcard-head"><div><div class="pcard-kind">' + esc(c.tag) + '</div>' +
+          '<div class="pcard-title">' + esc(c.title) + '</div></div><div class="pcard-period">' + esc(c.period) + '</div></div>' +
+          '<div class="pcard-detail">' + esc(c.body) + '</div>' + promoProducts(c.products) + '</div>';
+      }).join("") : '<div class="empty-hint">目前沒有促銷活動</div>';
     }
-    el.innerHTML = cards.map(function (c) {
-      return '<div class="card"><div class="card-title">' + esc(c.title) + '</div>' +
-        '<div class="card-body">' + esc(c.body) + '</div>' +
-        (c.health ? '<div class="card-health">⚠ 健康護照：' + esc(c.health) + '</div>' : "") +
-        (c.can_nav ? '<div class="card-cta" onclick="APP.navTo(\'' + esc(c.barcode) + '\')">導航去貨架 →</div>' : "") +
-        '</div>';
-    }).join("");
+    el.innerHTML = html;
   }
 
   var lastScreen = null;
@@ -1461,7 +1643,11 @@ TEMPLATE = r"""<!doctype html>
     var countEl = document.getElementById("f-cart-count-line");
     if (countEl) countEl.textContent = "購物車 = " + payload.cart_count + " 件";
     var coSum = document.getElementById("f-checkout-sum");
-    if (coSum) coSum.textContent = "購物車 " + payload.cart_count + " 件　應付 " + money(payload.cart_total || 0);
+    var savedAll = (payload.cart_list_total || 0) - (payload.cart_total || 0);
+    if (coSum) coSum.textContent = "購物車 " + payload.cart_count + " 件　應付 " + money(payload.cart_total || 0) +
+      (savedAll > 0.005 ? "（省 " + money(savedAll) + "）" : "");
+    var cd = document.getElementById("f-cart-discounts");
+    if (cd) cd.innerHTML = discountLines(payload, false);
 
     renderCartItems("f-cart-items", payload.cart_items, true);
     renderCartItems("f-co-items", payload.cart_items, true);
@@ -1470,7 +1656,7 @@ TEMPLATE = r"""<!doctype html>
     if (coTotals) {
       var saved = (payload.cart_list_total || payload.cart_total) - payload.cart_total;
       coTotals.innerHTML =
-        (saved > 0.005 ? '<div>商品原價 = ' + money(payload.cart_list_total) + '</div><div>特價折抵 = −' + money(saved) + '</div>' : "") +
+        (saved > 0.005 ? '<div>商品原價 = ' + money(payload.cart_list_total) + '</div>' + discountLines(payload, true) : "") +
         '<div class="final">應付金額 = ' + money(payload.cart_total) + (saved > 0.005 ? "（已為您省 " + money(saved) + "）" : "") + '</div>' +
         (payload.budget ? '<div>' + (payload.budget_remaining >= 0 ? "預算剩 " + money(payload.budget_remaining) :
           "超出預算 " + money(-payload.budget_remaining)) + '</div>' : "");
@@ -1633,11 +1819,16 @@ TEMPLATE = r"""<!doctype html>
     if (!document.getElementById("f-confirm").hidden) { closeConfirm(); return; }
     callApi("quit");
   });
+  var aiBox = document.getElementById("f-ai-q");
+  if (aiBox) {
+    aiBox.addEventListener("click", function () { toggleKbd(true, "ai"); });
+    aiBox.addEventListener("keydown", function (e) { if (e.key === "Enter") APP.aiSend(); });
+  }
   var searchBox = document.getElementById("f-search-q");
   if (searchBox) {
     searchBox.addEventListener("input", scheduleSearch);
     // 點搜尋框就打開注音鍵盤（inputmode="none"：不叫系統的螢幕鍵盤；接實體鍵盤也照樣能打）
-    searchBox.addEventListener("click", function () { toggleKbd(true); });
+    searchBox.addEventListener("click", function () { toggleKbd(true, "search"); });
     searchBox.addEventListener("keydown", function (e) { if (e.key === "Enter") { clearTimeout(searchTimer); runSearch(); searchBox.blur(); } });
   }
 
@@ -1661,7 +1852,7 @@ TEMPLATE = r"""<!doctype html>
     searchClear: searchClear, setScope: setScope, listAdd: listAdd, listQty: listQty,
     toggleKbd: toggleKbd, kbdType: kbdType, kbdBack: kbdBack, kbdMode: kbdSwitch, kbdPick: kbdPick,
     askCheckout: askCheckout, closeConfirm: closeConfirm,
-    openDetail: openDetail, closeDetail: closeDetail, detailStep: detailStep, detailAdd: detailAdd,
+    promoTab: promoTab, aiAsk: aiAsk, aiSend: aiSend, openDetail: openDetail, closeDetail: closeDetail, detailStep: detailStep, detailAdd: detailAdd,
   };
 })();
 </script>

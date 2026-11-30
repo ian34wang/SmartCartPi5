@@ -42,7 +42,7 @@ core/shopping/weight_calibration.py
        找「每一趟都正常加入、加入後也沒有誤報」的最小 W_s，再往上多取一格當餘裕
        （下一格也全部通過才取；放入測試只有幾趟，剛好過的那一格不保險）
     6. 放入測試：每一趟 drop 都用 CartStateMachine 重播「掃碼 → 放入」：
-       商品重量 = 砝碼重量、容差 = 10%（跟 tools/product_admin.py 建檔時的自動容差同一個比例），
+       商品重量 = 砝碼重量、容差 = 自動容差（core/shopping/weight.auto_tolerance_g，跟 tools/product_admin.py 建檔同一個規則），
        看是不是正常加入、有沒有判成重量不符或逾時、加入後有沒有因為晃動又誤報未掃碼
 
 注意：秤重比對只看「重量變化」（放入前後的差），所以真正決定比對準不準的是 b；
@@ -72,6 +72,7 @@ from core.shopping.state_machine import (
     WeightSampleReceived,
 )
 from core.recording import Recording, Sample
+from core.shopping.weight import auto_tolerance_g
 from database.db_manager import DBManager, Member, Product
 
 SETTLE_SEC = 1.0
@@ -82,7 +83,6 @@ MAD_TO_SIGMA = 1.4826
 SETTLE_WINDOWS = (0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0)
 SETTLE_BAND_MIN = 2.0
 T_MAX = 300
-PRODUCT_TOLERANCE_RATIO = 0.10    # 跟 tools/product_admin.py 的 _AUTO_TOLERANCE_RATIO 一致
 DROP_SCAN_AT = 0.5                # drop 段開始後幾秒視為「掃碼」（工具提示 1 秒後才放）
 GOOD_RESIDUAL_G = 1.0
 GOOD_RESIDUAL_RATIO = 0.005
@@ -196,7 +196,7 @@ def _machine(db_path: str, threshold: float, sm_cfg: dict, item_g: float = 100.0
     db = DBManager(db_path)
     db.init_db(seed=False)
     db.upsert_member(Member(_MEMBER, "校正用"))
-    db.upsert_product(Product(_ITEM, "校正砝碼", 0.0, item_g, item_g * PRODUCT_TOLERANCE_RATIO))
+    db.upsert_product(Product(_ITEM, "校正砝碼", 0.0, item_g, auto_tolerance_g(item_g, sm_cfg)))
     cfg = dict(sm_cfg)
     cfg["unscanned_change_threshold_g"] = threshold
     cfg["login_barcode_prefix"] = "MEMBER-"

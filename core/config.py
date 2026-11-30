@@ -22,10 +22,11 @@ DATA_DIR = ROOT / "data"
 
 # 前方相機視覺（config.json 的 vision 區塊沒寫的欄位用這些；意義見 core/store/vision.py）
 VISION_DEFAULTS: Dict[str, float] = {
-    "anchor_marker_id": 0,          # 定位點 ArUco 標記編號（DICT_4X4_50）
-    "anchor_marker_size_m": 0.15,   # 標記黑框實際邊長（m）
+    "anchor_marker_size_m": 0.15,   # 標記黑框實際邊長（m）；每張標記的編號、位置、上緣方向在 store.anchor／store.markers
     "anchor_trigger_m": 1.5,        # 標記離推車水平距離在這以內才採用
     "camera_height_m": 0.5,         # 相機離地高度
+    "camera_forward_m": 0.0,        # 相機在光流感測器（推車位置的參考點）前方幾公尺（水平，沿車頭方向）
+    "camera_right_m": 0.0,          # 相機在光流感測器右方幾公尺
     "height_tol_m": 0.15,           # 由標記算出的相機高度跟上面差超過這個就當誤判
     "vp_yaw_weight": 0.2,           # 消失點修航向的互補濾波權重 w
     "vp_min_lines": 4,              # 消失點至少要幾條線支持

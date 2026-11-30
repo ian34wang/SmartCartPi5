@@ -1,0 +1,22 @@
+{
+  "kind": "calibration_walk",
+  "started_at": "2026-11-26T08:43:58",
+  "params": {
+    "inside_id": "GATE-INSIDE",
+    "outside_id": "GATE-OUTSIDE",
+    "smoothing_sec": 1.0,
+    "estimator": "p90",
+    "min_samples": 3,
+    "hysteresis_dbm": 7.0,
+    "min_crossing_rssi_dbm": -48.3,
+    "min_confirm_samples": 3,
+    "min_confirm_sec": 0.6,
+    "offsets": {
+      "GATE-INSIDE": 6.2,
+      "GATE-OUTSIDE": 0.0
+    },
+    "exit_yaw_deg": null,
+    "heading_tolerance_deg": 45.0
+  },
+  "trips": 4
+}

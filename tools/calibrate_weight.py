@@ -29,11 +29,14 @@ scale 一改，那些數字就跟新的換算對不上——用 `python3 -m tool
     python3 -m tools.calibrate_weight                        # 同上，最後問要不要寫回
     python3 -m tools.calibrate_weight --static-sec 10 --push-sec 30 --drops 5
     python3 -m tools.calibrate_weight --from-data data/weight_calibration/20261116-150000
+    python3 -m tools.calibrate_weight --from-data data/weight_calibration/<時間> --exclude load_3 --dry-run
+        # 重算時不算某幾段（例如標示不準的砝碼、超過荷重元量程的那一點），結果另存 result.exclude-<段>.json
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import queue
 import sys
 import time
@@ -54,7 +57,6 @@ from core.recording import (  # noqa: E402
     wait_for_stream,
 )
 from core.shopping.weight_calibration import (  # noqa: E402
-    PRODUCT_TOLERANCE_RATIO,
     T_FLOOR,
     WeightCalibration,
     calibrate,
@@ -193,7 +195,9 @@ def print_report(cal: WeightCalibration, cfg_weight: dict) -> None:
             print(f"  {name:<10}{str(r['t_rec']):>7}{f'{r['ok']}/{r['n']}':>10}{lat:>14}{mark}")
     if cal.drops:
         w_txt = "" if cal.settle_window_sec is None else f"，W_s = {cal.settle_window_sec:g} 秒"
-        print(f"\n放入測試（用狀態機重播：掃碼 → 放入，容差 {PRODUCT_TOLERANCE_RATIO:.0%}，T = {cal.t_rec} g{w_txt}）")
+        wc = config.section("weight")
+        tol_txt = f"容差 max({float(wc.get('auto_tolerance_ratio', 0.10)):.0%}, {float(wc.get('min_tolerance_g', 0.0)):g} g)"
+        print(f"\n放入測試（用狀態機重播：掃碼 → 放入，{tol_txt}，T = {cal.t_rec} g{w_txt}）")
         for d in cal.drops:
             ok = d.outcome == "正常加入" and not d.extra_alerts
             when = "" if d.commit_after_sec is None else f"，掃碼後 {d.commit_after_sec:.1f} 秒加入"
@@ -269,10 +273,18 @@ def _products() -> dict:
         return {}
 
 
-def finish(cal: WeightCalibration, out_dir: Path, dry_run: bool) -> int:
+def finish(cal: WeightCalibration, out_dir: Path, dry_run: bool, excluded: Optional[List[str]] = None) -> int:
     cfg = config.load()
     print_report(cal, cfg.get("weight", {}))
-    save_result(out_dir, result_dict(cal))
+    result = result_dict(cal)
+    if excluded:
+        # 排除了某幾段重算：另存一份，原本那份 result.json 留著對照
+        result["excluded_segments"] = list(excluded)
+        name = "result.exclude-" + "-".join(excluded) + ".json"
+        (out_dir / name).write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+        print(f"\n排除 {', '.join(excluded)} 重算，結果另存 {config.rel(out_dir / name)}")
+    else:
+        save_result(out_dir, result)
     print(f"\n錄音與結果：{config.rel(out_dir)}/")
     if cal.offset is None:
         return 1
@@ -282,7 +294,8 @@ def finish(cal: WeightCalibration, out_dir: Path, dry_run: bool) -> int:
     if input("\n要寫回 config.json 嗎？(y 確認，其他任何輸入都不寫)：").strip().lower() != "y":
         print("沒有寫回。")
         return 0
-    write_back(cal, config.rel(out_dir))
+    source = config.rel(out_dir) + (f"（排除 {', '.join(excluded)}）" if excluded else "")
+    write_back(cal, source)
     return 0
 
 
@@ -291,6 +304,7 @@ def _main() -> int:
     ap = argparse.ArgumentParser(description="HX711 秤重校正（多點、雜訊、推車震動、放入測試）")
     ap.add_argument("--dry-run", action="store_true", help="錄音、計算，不寫回 config.json")
     ap.add_argument("--from-data", default=None, help="用存下來的錄音重算（目錄或 samples.csv）")
+    ap.add_argument("--exclude", default="", help="跟 --from-data 一起用：重算時不算這幾段，逗號隔開（例如 load_3）")
     ap.add_argument("--static-sec", type=float, default=8.0, help="每個靜止步驟幾秒（預設 8）")
     ap.add_argument("--push-sec", type=float, default=20.0, help="推車震動錄幾秒（預設 20）")
     ap.add_argument("--drops", type=int, default=3, help="放入測試幾趟（預設 3，0 = 不做）")
@@ -306,8 +320,20 @@ def _main() -> int:
         path = Path(args.from_data)
         rec = load(path)
         out_dir = path if path.is_dir() else path.parent
+        excluded = [x.strip() for x in args.exclude.split(",") if x.strip()]
+        unknown = [x for x in excluded if x not in {sg.label for sg in rec.segments}]
+        if unknown:
+            print(f"[錯誤] 錄音裡沒有這幾段：{', '.join(unknown)}（有的是：{', '.join(sg.label for sg in rec.segments)}）")
+            return 1
+        if excluded:
+            rec.segments = [sg for sg in rec.segments if sg.label not in excluded]
+            for x in excluded:
+                rec.samples.pop(x, None)
         print(f"讀入 {config.rel(out_dir)}：{sum(len(v) for v in rec.samples.values())} 筆、{len(rec.segments)} 段")
-        return finish(calibrate(rec, sm_cfg, _products(), args.t_floor), out_dir, args.dry_run)
+        return finish(calibrate(rec, sm_cfg, _products(), args.t_floor), out_dir, args.dry_run, excluded)
+    if args.exclude:
+        print("[錯誤] --exclude 只能跟 --from-data 一起用（重算存下來的錄音）")
+        return 1
 
     receiver = UartReceiver.from_config(cfg, port=args.port, baudrate=args.baud)
     receiver.start()

@@ -1,0 +1,166 @@
+{
+  "verdict": "勉強",
+  "error": null,
+  "offset": -62318.90772038024,
+  "scale": 361.05892676435667,
+  "sigma_static_g": 3.260947364906879,
+  "zero_drift_g": 2.0855321505219058,
+  "points": [
+    {
+      "label": "zero_start",
+      "mass_g": 0.0,
+      "level_raw": -62541.0,
+      "sigma_raw": 1525.5954,
+      "n": 110,
+      "residual_g": -0.6151136647140988,
+      "drift_raw": 1140
+    },
+    {
+      "label": "load_1",
+      "mass_g": 306.0,
+      "level_raw": 46757.5,
+      "sigma_raw": 624.9159,
+      "n": 110,
+      "residual_g": -3.898598719404009,
+      "drift_raw": -161
+    },
+    {
+      "label": "load_2",
+      "mass_g": 392.0,
+      "level_raw": 80315,
+      "sigma_raw": 336.55019999999996,
+      "n": 107,
+      "residual_g": 3.0432938983102407,
+      "drift_raw": 408.0
+    },
+    {
+      "label": "zero_end",
+      "mass_g": 0.0,
+      "level_raw": -61788.0,
+      "sigma_raw": 1636.7903999999999,
+      "n": 110,
+      "residual_g": 1.4704184858078069,
+      "drift_raw": 627
+    }
+  ],
+  "push": {
+    "n": 308,
+    "max_abs_g": 13.020035377959466,
+    "p99_abs_g": 10.560603041089013,
+    "std_g": 3.572078612529032
+  },
+  "t_min": 8,
+  "t_rec": 20,
+  "drops": [
+    {
+      "label": "drop_1",
+      "mass_g": 275.0,
+      "outcome": "正常加入",
+      "commit_after_sec": 2.6323580741882324,
+      "overshoot_g": 33.44606407663019,
+      "extra_alerts": 0,
+      "detail": "放入前 -0.3 g → 穩定後 270.0 g（變化 +270.3 g，砝碼 275 g）"
+    },
+    {
+      "label": "drop_2",
+      "mass_g": 275.0,
+      "outcome": "正常加入",
+      "commit_after_sec": 1.9707319736480713,
+      "overshoot_g": 329.5971687127608,
+      "extra_alerts": 0,
+      "detail": "放入前 -10.5 g → 穩定後 275.8 g（變化 +286.3 g，砝碼 275 g）"
+    },
+    {
+      "label": "drop_3",
+      "mass_g": 275.0,
+      "outcome": "正常加入",
+      "commit_after_sec": 3.0944950580596924,
+      "overshoot_g": 399.0484359192512,
+      "extra_alerts": 0,
+      "detail": "放入前 -7.2 g → 穩定後 271.8 g（變化 +279.0 g，砝碼 275 g）"
+    }
+  ],
+  "settle_window_sec": 0.3,
+  "settle_band_g": 20.0,
+  "settle_table": [
+    {
+      "window": 0.0,
+      "t_min": 8,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": 2.0600240230560303
+    },
+    {
+      "window": 0.2,
+      "t_min": 7,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 11、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 2.501921017964681
+    },
+    {
+      "window": 0.3,
+      "t_min": 8,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 2.565861701965332
+    },
+    {
+      "window": 0.4,
+      "t_min": 8,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 2.6936442852020264
+    },
+    {
+      "window": 0.5,
+      "t_min": 7,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 11、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 2.7567832469940186
+    },
+    {
+      "window": 0.6,
+      "t_min": 6,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 9、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 2.885554393132528
+    },
+    {
+      "window": 0.8,
+      "t_min": 7,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 11、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 3,
+      "n": 3,
+      "latency": 3.0788626670837402
+    },
+    {
+      "window": 1.0,
+      "t_min": 6,
+      "t_rec": 20,
+      "t_reason": "推車震動 1.5·T_min = 9、靜止雜訊 6σ_s = 20、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 2,
+      "n": 3,
+      "latency": 3.2716363271077475
+    }
+  ],
+  "light_products": [],
+  "issues": [
+    "線性殘差最大 3.9 g，超過 2.0 g。可能是秤真的不線性、砝碼的標示重量不準，或放的位置不同讀數不同。分辨方法：把 306 g 和 392 g 一起放上去錄一點（698 g）——如果讀數的增加量剛好等於兩個各自增加量的和，秤是線性的，問題在砝碼標示。"
+  ],
+  "excluded_segments": [
+    "load_3"
+  ]
+}

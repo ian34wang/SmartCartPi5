@@ -44,6 +44,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from core import config
+from core.store import layout as store_layout
 from core.store import vision as store_vision
 from tools._common import ask_float
 
@@ -62,6 +63,7 @@ def measure(gray: np.ndarray, detector, K, vcfg: dict) -> Dict:
         out["anchor"] = {
             "corners": getattr(detector, "last_corners", None),
             "forward_m": s.forward_m, "lateral_m": s.lateral_m, "height_m": s.height_m, "ground_m": s.ground_m,
+            "marker_id": s.marker_id, "dir_deg": s.marker_dir_deg, "pose": _pose(s, vcfg),
             "accepted": (s.ground_m <= float(vcfg["anchor_trigger_m"])
                          and abs(s.height_m - float(vcfg["camera_height_m"])) <= float(vcfg["height_tol_m"])),
         }
@@ -73,6 +75,16 @@ def measure(gray: np.ndarray, detector, K, vcfg: dict) -> Dict:
         out["vp"] = {"u": vp.u, "v": vp.v, "lines": vp.lines, "delta_deg": delta, "beta_deg": beta,
                      "accepted": abs(delta) <= float(vcfg["vp_max_angle_deg"])}
     return out
+
+
+def _pose(s, vcfg: dict):
+    """這次看到的標記 → 推車在平面圖上的 (x, y, 航向)（跟 app 同一個公式）；標記不在 config 裡回 None。"""
+    lay = vcfg.get("_layout")
+    m = store_layout.marker_by_id(lay, s.marker_id) if lay else None
+    if m is None:
+        return None
+    return store_layout.pose_from_marker(m, s.forward_m, s.lateral_m, s.marker_dir_deg,
+                                         float(vcfg["camera_forward_m"]), float(vcfg["camera_right_m"]))
 
 
 def summarize(results: List[Dict]) -> Dict:
@@ -92,6 +104,10 @@ def summarize(results: List[Dict]) -> Dict:
         "lateral_m": med(anchors, "lateral_m"),
         "height_m": med(anchors, "height_m"),
         "ground_m": med(anchors, "ground_m"),
+        "marker_id": statistics.mode(a["marker_id"] for a in anchors) if anchors else None,
+        "dir_deg": med(anchors, "dir_deg"),
+        "pose": (tuple(statistics.median(a["pose"][k] for a in anchors if a["pose"]) for k in range(3))
+                 if any(a["pose"] for a in anchors) else None),
         "vp_frames": len(vps),
         "vp_accepted": sum(1 for v in vps if v["accepted"]),
         "delta_deg": med(vps, "delta_deg"),
@@ -125,8 +141,11 @@ def _annotate(gray: np.ndarray, r: Dict, summary: Dict) -> np.ndarray:
         pts = np.asarray(a["corners"], dtype=np.int32).reshape(-1, 1, 2)
         cv2.polylines(img, [pts], True, (0, 255, 0) if a["accepted"] else (0, 165, 255), 2)
     cv2.drawMarker(img, (w // 2, h // 2), (255, 255, 0), cv2.MARKER_CROSS, 20, 1)
-    text = [f"anchor {summary['anchor_frames']}/{summary['frames']}  fwd {_fmt(summary['forward_m'], 'm', 2)}  "
-            f"right {_fmt(summary['lateral_m'], 'm', 2)}  h {_fmt(summary['height_m'], 'm', 2)}",
+    pose = summary.get("pose")
+    text = [f"marker #{summary.get('marker_id')} {summary['anchor_frames']}/{summary['frames']}  "
+            f"fwd {_fmt(summary['forward_m'], 'm', 2)}  right {_fmt(summary['lateral_m'], 'm', 2)}  "
+            f"h {_fmt(summary['height_m'], 'm', 2)}  dir {_fmt(summary.get('dir_deg'), 'deg', 0)}",
+            "cart " + ("—" if pose is None else f"({pose[0]:.2f}, {pose[1]:.2f}) m  heading {pose[2]:.0f} deg"),
             f"vp {summary['vp_frames']}/{summary['frames']}  delta {_fmt(summary['delta_deg'], 'deg', 1)}  "
             f"beta {_fmt(summary['beta_deg'], 'deg', 1)}"]
     cv2.rectangle(img, (0, 0), (w, 8 + 20 * len(text)), (0, 0, 0), -1)
@@ -142,6 +161,13 @@ def _report(s: Dict, vcfg: dict) -> None:
         print(f"    前方 ℓ_f = {_fmt(s['forward_m'], 'm')}　右方 ℓ_r = {_fmt(s['lateral_m'], 'm')}　"
               f"水平距離 d = {_fmt(s['ground_m'], 'm')}（採用上限 {vcfg['anchor_trigger_m']} m）")
         print(f"    相機高 h = {_fmt(s['height_m'], 'm')}（config {vcfg['camera_height_m']} ± {vcfg['height_tol_m']} m）")
+        print(f"    標記 #{s['marker_id']}：上緣在車頭右邊 φ = {_fmt(s['dir_deg'], '°', 1)}"
+              f"（推車車頭朝店內時，這張標記的 up_deg ≈ {90 - s['dir_deg']:.0f}）")
+        if s["pose"] is not None:
+            x, y, th = s["pose"]
+            print(f"    → 推車（光流感測器）在平面圖 ({x:.2f}, {y:.2f}) m、航向 {th:.0f}°（朝店內 = 90°）")
+        else:
+            print(f"    → 標記 #{s['marker_id']} 不在 config.json 的 store.anchor／store.markers，app 不會用它")
     print(f"  消失點：找到 {s['vp_frames']} 張、app 會採用 {s['vp_accepted']} 張")
     if s["vp_frames"]:
         print(f"    δ = {_fmt(s['delta_deg'], '°', 1)}（採用上限 ±{vcfg['vp_max_angle_deg']}°）　"
@@ -192,8 +218,11 @@ def run(seconds: float, save: bool, window: bool) -> int:
                          undistort_alpha=float(vcfg["undistort_alpha"]))
     win = "SmartCart front camera (space = measure, q = quit)"
     try:
-        detector = store_vision.AnchorDetector(vcfg["anchor_marker_id"], vcfg["anchor_marker_size_m"], camera.K)
-        print(f"前方相機 {camera.size[0]}x{camera.size[1]}，標記 #{vcfg['anchor_marker_id']}、"
+        lay = store_layout.load(full_cfg.get("store"))
+        vcfg["_layout"] = lay
+        ids = [m["id"] for m in store_layout.markers(lay)]
+        detector = store_vision.AnchorDetector(range(50), vcfg["anchor_marker_size_m"], camera.K)   # 全部編號都認，方便貼新標記時檢查
+        print(f"前方相機 {camera.size[0]}x{camera.size[1]}，config 裡的標記 #{'、#'.join(map(str, ids))}、"
               f"邊長 {vcfg['anchor_marker_size_m']} m，相機高 {vcfg['camera_height_m']} m")
         out_dir = config.DATA_DIR / "vision_check" / datetime.now().strftime("%Y%m%d-%H%M%S")
 

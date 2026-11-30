@@ -7,6 +7,7 @@ bleak>=0.21          # 門口 BLE Beacon（drivers/ble_beacon_scanner.py）
 opencv-python>=4.8   # 前方相機：去畸變、ArUco 定位點、消失點（drivers/front_camera.py、core/store/vision.py）
 numpy>=1.24
 pywebview>=4.4       # 觸控畫面（ui/app_gui.py）
+google-genai>=3.6    # AI 購物助理（ai/agent.py，Gemini 自動函式呼叫，3.6.1 測過）；金鑰放環境變數 GEMINI_API_KEY
 
 # 用 apt 裝、不放在這裡的：
 #   picamera2（依賴系統的 libcamera）：

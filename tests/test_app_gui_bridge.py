@@ -537,17 +537,243 @@ b24.on_gate_crossing("entering")
 b24.on_weight_sample(0.0)
 b24.on_hardware_barcode("MILK")
 b24.on_weight_sample(950.0)
-promos = b24.get_state()["promotions"]
-kinds = {c["barcode"]: c["kind"] for c in promos}
-check(kinds.get("SALAD") == "discount", "有折扣的商品出現在特價", kinds)
-check(kinds.get("CEREAL") == "pair", "購物車裡鮮奶的搭配（穀片）出現", kinds)
-check("NUTS" not in kinds, "跟過敏原衝突的不推薦", kinds)
-check("WINE" not in kinds, "超過剩餘預算（410）的不推薦", kinds)
-check("MILK" not in kinds, "已經在購物車的不推薦", kinds)
-check(all(c["can_nav"] for c in promos if c["kind"] != "discount"), "推薦的都可以導航去貨架")
+from core.shopping.promotions import Promotion  # noqa: E402
+# 2026-11-30：優惠規則（滿額、組合、多件）存在 promotions 表，結帳真的扣錢
+db24.add_promotion(Promotion("bundle", "早餐組合", {"items": ["MILK", "CEREAL"], "price": 180}))
+db24.add_promotion(Promotion("threshold", "滿 300 折 30", {"min_total": 300, "off": 30}))
+db24.add_promotion(Promotion("multibuy", "沙拉 2 盒 $50", {"barcode": "SALAD", "qty": 2, "price": 50}))
+db24.add_promotion(Promotion("ad", "週末飲料節", {"items": ["MILK"]}, body="第二件 6 折", tag="限時"))
+db24.add_promotion(Promotion("threshold", "過期的", {"min_total": 10, "off": 5}, start_at=0, end_at=1))
+p = b24.get_state()
+promos = p["promotions"]
+near = {c["kind"]: c for c in promos["personal"]["near"]}
+check(p["cart_total"] == 90.0 and not p["cart_discounts"], "只有鮮奶：還沒達成任何優惠（過期的不算）", p["cart_discounts"])
+check("bundle" in near and [r["barcode"] for r in near["bundle"]["products"]] == ["CEREAL"] and near["bundle"]["saved"] == 30,
+      "差一點：早餐組合還差穀片（省 $30），卡片附穀片的導航／＋清單", near.get("bundle"))
+check("threshold" in near and "再買 $210" in near["threshold"]["detail"], "差一點：滿 300 還差 $210", near.get("threshold"))
+check("multibuy" not in near, "多件：一件都沒有、清單上也沒有 → 不算差一點")
+ev = [e["title"] for e in promos["events"]]
+check(ev[0] == "週末飲料節" and "過期的" not in ev and len(ev) == 4, "促銷活動：活動廣告在前，過期的不列", ev)
+b24.on_hardware_barcode("CEREAL")
+pend = b24.get_state()["pending_item"]
+check(pend and pend["total_after"] == 180.0, "比對中：加入後總額已經算進組合價（90+120 → 180）", pend)
+b24.on_weight_sample(1250.0)
+p = b24.get_state()
+check(p["cart_subtotal"] == 210.0 and p["cart_total"] == 180.0
+      and [d["title"] for d in p["cart_discounts"]] == ["早餐組合"], "放進穀片：組合價套用，應付 $180", p["cart_discounts"])
+b24.on_hardware_barcode("SALAD")
+b24.on_weight_sample(1500.0)
+b24.on_hardware_barcode("SALAD")
+b24.on_weight_sample(1750.0)
+p = b24.get_state()
+check(p["cart_subtotal"] == 270.0 and p["cart_total"] == 230.0, "兩盒沙拉：小計 270（含單品 5 折）、多件 2 盒 $50 再省 $10 → 230",
+      (p["cart_subtotal"], p["cart_total"], p["cart_discounts"]))
+names = [d["title"] for d in p["cart_discounts"]]
+check(names == ["早餐組合", "沙拉 2 盒 $50"], "滿 300 用組合、多件折完的金額算（240 < 300）→ 不套", names)
+promos = p["promotions"]
+check(promos["personal"]["saved"] == round(p["cart_list_total"] - p["cart_total"], 2)
+      and promos["personal"]["applied"][0]["kind"] == "discount", "本次已省 = 原價合計 − 應付；單品特價列在已套用", promos["personal"])
+check(p["budget_remaining"] == 500 - 230.0, "預算用折後應付計算", p["budget_remaining"])
 cat = {c["barcode"]: c for c in b24.search_products("")["results"]}
 check(cat["MILK"]["cart_qty"] == 1 and cat["NUTS"]["health"] and cat["SALAD"]["shelf"] == "L3", "搜尋結果的商品資料齊全",
       cat["NUTS"])
+
+print("\n[24b] AI 購物助理（Agent）：工具真的會動到清單與導航；回答在背景執行緒，換顧客就丟掉")
+import time as _t24  # noqa: E402
+
+
+class _FakeAgent:
+    """代替 Gemini：照劇本呼叫工具（真的 Agent 由模型決定），回傳一段文字。"""
+    def __init__(self, tools, script):
+        self.tools = {f.__name__: f for f in tools}
+        self.script, self.calls, self.resets = script, [], 0
+
+    def ask(self, text):
+        self.calls.append(text)
+        return self.script(self.tools, text)
+
+    def reset(self):
+        self.resets += 1
+
+
+def _ai_wait(b, timeout=3.0):
+    t0 = _t24.time()
+    while b.get_state()["promotions"]["ai"]["busy"] and _t24.time() - t0 < timeout:
+        _t24.sleep(0.02)
+    return b.get_state()
+
+
+def _script(tools, text):
+    found = tools["search_products"]("穀片")
+    status = tools["get_shopping_status"]()
+    promos = tools["get_promotions"]()
+    assert found["items"][0]["barcode"] == "CEREAL" and status["payable"] == 230.0 and len(promos) == 4, (found, status)
+    assert status["health_settings"]["allergens"] == ["堅果類"], status["health_settings"]
+    r = tools["add_to_shopping_list"]("CEREAL", 2)
+    n = tools["start_navigation"]("CEREAL")
+    bad = tools["add_to_shopping_list"]("NOPE", 1)
+    assert r["ok"] and r["remaining_in_list"] == 2 and n["ok"] and not bad["ok"], (r, n, bad)
+    return "已把穀片 2 包加進清單並開始導航；也可以搭配鮮奶。"
+
+
+fake = _FakeAgent(b24._ai_tools(), _script)
+b24._ai_agent = fake
+p = b24.ai_ask("幫我準備早餐")
+check(p["promotions"]["ai"]["busy"] and p["promotions"]["ai"]["messages"][-1] == {"role": "user", "text": "幫我準備早餐", "products": []},
+      "送出：問題先出現在對話、顯示思考中", p["promotions"]["ai"])
+check(b24.ai_ask("再問一次")["last_error"], "還在回答時不能再問")
+p = _ai_wait(b24)
+msg = p["promotions"]["ai"]["messages"][-1]
+check(msg["role"] == "ai" and "穀片" in msg["text"] and [x["barcode"] for x in msg["products"]] == ["CEREAL", "MILK"],
+      "回答出現；下面附 AI 動過的穀片＋回答提到的鮮奶", msg)
+check(p["nav_target"] == "CEREAL" and [i["barcode"] for i in p["shopping_list"]["items"]] == ["CEREAL"]
+      and p["shopping_list"]["items"][0]["wanted"] == 2, "工具真的加進清單、開始導航", (p["nav_target"], p["shopping_list"]))
+
+
+def _boom(tools, text):
+    from ai.agent import AgentError
+    raise AgentError("沒有設定 GEMINI_API_KEY（測試）")
+
+
+fake.script = _boom
+b24.ai_ask("壞掉")
+p = _ai_wait(b24)
+check(p["promotions"]["ai"]["error"] == "沒有設定 GEMINI_API_KEY（測試）" and not p["promotions"]["ai"]["busy"],
+      "AI 出錯：顯示原因，不假裝有回答", p["promotions"]["ai"])
+p = b24.ai_clear()
+check(p["promotions"]["ai"]["messages"] == [] and fake.resets == 1, "清除對話：對話與 AI 記憶都重來")
+import os as _os  # noqa: E402
+from ai.agent import AgentError as _AE, ShoppingAgent as _SA  # noqa: E402
+_old = _os.environ.pop("GEMINI_API_KEY", None)
+try:
+    _SA([]).ask("hi")
+    check(False, "沒有 GEMINI_API_KEY 要報錯")
+except _AE as exc:
+    check("GEMINI_API_KEY" in str(exc), "真的 Agent：沒有金鑰直接報錯（講怎麼設）", str(exc))
+finally:
+    if _old is not None:
+        _os.environ["GEMINI_API_KEY"] = _old
+import gc as _gc  # noqa: E402
+_os.environ["GEMINI_API_KEY"] = "dummy-for-test"
+try:
+    _ag = _SA([])
+    _ag._chat = _ag._new_chat()                     # 不連網：只建立連線物件
+    _gc.collect()
+    _h = getattr(getattr(_ag._client, "_api_client", None), "_httpx_client", None)
+    check(_h is not None and not _h.is_closed,
+          "建立對話後 genai.Client 要留著（被回收會關連線 → Cannot send a request, as the client has been closed）")
+    # 自動函式呼叫走一輪（不連網：把 SDK 送請求的那一層換成假的回應）：模型要求呼叫工具 → SDK 執行 → 再回文字
+    from google.genai import types as _gt
+    _afc_calls, _afc_seen = [], []
+
+    def add_to_shopping_list(barcode: str, quantity: int) -> dict:
+        """把商品加進清單"""
+        _afc_calls.append((barcode, quantity))
+        return {"ok": True}
+
+    _ag3 = _SA([add_to_shopping_list], model="m", fallback_models=[], mutating=["add_to_shopping_list"])
+    _ag3._chat = _ag3._new_chat()
+
+    def _fake_gen(*, model, contents, config):
+        _afc_seen.append(model)
+        part = (_gt.Part(function_call=_gt.FunctionCall(name="add_to_shopping_list", args={"barcode": "TEA", "quantity": 2}))
+                if len(_afc_seen) == 1 else _gt.Part(text="已加入"))
+        return _gt.GenerateContentResponse(candidates=[_gt.Candidate(content=_gt.Content(role="model", parts=[part]))])
+
+    _ag3._client.models._generate_content = _fake_gen
+    check(_ag3.ask("加兩瓶綠茶") == "已加入" and _afc_calls == [("TEA", 2)] and len(_afc_seen) == 2
+          and _ag3._client._api_client._http_options.api_version == "v1beta",
+          "SDK 自動函式呼叫：模型要工具 → 執行 add_to_shopping_list(TEA, 2) → 回文字；API 版本 v1beta", (_afc_calls, _afc_seen))
+except _AE:
+    print("  （沒裝 google-genai，略過連線物件檢查）")
+finally:
+    if _old is not None:
+        _os.environ["GEMINI_API_KEY"] = _old
+    else:
+        _os.environ.pop("GEMINI_API_KEY", None)
+
+# 伺服器忙（503）：換下一個模型、帶著對話紀錄重問；這一題已經改過東西就不重問；錯誤訊息講人話
+class _Busy(Exception):
+    def __init__(self, code):
+        super().__init__(f"{code} UNAVAILABLE")
+        self.code = code
+
+
+class _FakeChat:
+    def __init__(self, model, plan, history):
+        self.model, self.plan, self.history = model, plan, history
+
+    def send_message(self, text):
+        act = self.plan[self.model]
+        if callable(act):
+            return act(text)
+        raise _Busy(act)
+
+    def get_history(self):
+        return ["舊對話"]
+
+
+class _Resp:
+    def __init__(self, text):
+        self.text = text
+
+
+def _agent_with(plan, tools=(), mutating=()):
+    ag = _SA(list(tools), model="m1", fallback_models=["m2"], mutating=mutating)
+    made = []
+
+    def _nc(history=None):
+        made.append((ag.model, history))
+        return _FakeChat(ag.model, plan, history)
+    ag._new_chat = _nc
+    return ag, made
+
+
+_ag, _made = _agent_with({"m1": 503, "m2": lambda t: _Resp("m2 回答")})
+check(_ag.ask("hi") == "m2 回答" and _made == [("m1", None), ("m2", ["舊對話"])],
+      "m1 忙（503）→ 換 m2、帶著對話紀錄重問", _made)
+_ag, _made = _agent_with({"m1": 503, "m2": 503})
+try:
+    _ag.ask("hi")
+    check(False, "兩個都忙要報錯")
+except _AE as exc:
+    check("伺服器忙碌（503）" in str(exc) and "m1、m2" in str(exc), "全部都忙：講清楚試過哪些模型", str(exc))
+
+
+def add_to_shopping_list(barcode: str, quantity: int) -> dict:
+    """測試用"""
+    return {"ok": True}
+
+
+def _added_then_busy(text):
+    _ag2._tools[0]("X", 1)                        # 模型已經呼叫過加清單
+    raise _Busy(503)
+
+
+_ag2, _made2 = _agent_with({"m1": _added_then_busy, "m2": lambda t: _Resp("不該到這")},
+                            tools=[add_to_shopping_list], mutating=["add_to_shopping_list"])
+try:
+    _ag2.ask("加牛奶")
+    check(False, "改過東西後忙碌不能重問")
+except _AE:
+    check(len(_made2) == 1 and _ag2._tools[0].__name__ == "add_to_shopping_list"
+          and _ag2._tools[0].__doc__ == "測試用", "已經加過清單才忙碌：不換模型重問（免得加兩次）；包裝後名稱、說明不變")
+_ag, _made = _agent_with({"m1": 404, "m2": lambda t: _Resp("m2 回答")})
+check(_ag.ask("hi") == "m2 回答" and [m for m, _ in _made] == ["m1", "m2"], "m1 不能用（404）→ 換 m2", _made)
+_ag, _ = _agent_with({"m1": 404, "m2": 404})
+try:
+    _ag.ask("hi")
+    check(False, "全部 404 要報錯")
+except _AE as exc:
+    check("404" in str(exc) and "ai.model" in str(exc) and "m1、m2" in str(exc), "全部 404：附原始訊息與怎麼列出能用的模型", str(exc))
+check(_SA([], model="gemini-3.8-flash").models == ["gemini-3.8-flash", "gemini-3.1-flash-lite"], "備用模型去重")
+
+# 結帳：交易紀錄記下折扣
+b24.lock_checkout()
+b24.confirm_payment("cash")
+_tx = db24.list_transactions()[0]
+check(_tx.total == 230.0 and _tx.discount == 40.0 and [d["title"] for d in _tx.discounts] == ["早餐組合", "沙拉 2 盒 $50"],
+      "交易紀錄：應付 230、折 40、各項優惠", (_tx.total, _tx.discount, _tx.discounts))
 
 print("\n[25] 沒掃碼的重量變化要放棄：要店員刷工作證")
 from core.shopping.state_machine import TimeoutTick  # noqa: E402

@@ -96,15 +96,17 @@ class UartConsumer(threading.Thread):
         self,
         bridge: Bridge,
         uart,
-        gate_monitor: GateMonitor,
+        gate_monitor: Optional[GateMonitor],
         offset: float,
         scale: float,
         stale_timeout: float,
         stop_event: threading.Event,
         odometry: Optional[OdometryEngine] = None,
+        feed_weight: bool = True,
     ):
         super().__init__(name="UartWeightConsumer", daemon=True)
         self.odometry = odometry
+        self.feed_weight = feed_weight          # 定位實測模式不餵秤重（沒有購物流程）
         self.bridge = bridge
         self.uart = uart
         self.gate_monitor = gate_monitor
@@ -129,8 +131,10 @@ class UartConsumer(threading.Thread):
                 if marked_disconnected:
                     marked_disconnected = False
                     self.bridge.on_sensor_connection_changed(True)
-                self.gate_monitor.update_heading(packet.yaw_deg)
-                self.bridge.on_weight_sample(raw_to_grams(packet.hx711_raw, self.offset, self.scale))
+                if self.gate_monitor is not None:
+                    self.gate_monitor.update_heading(packet.yaw_deg)
+                if self.feed_weight:
+                    self.bridge.on_weight_sample(raw_to_grams(packet.hx711_raw, self.offset, self.scale))
                 if self.odometry is not None:
                     est = self.odometry.process_packet(packet)
                     self.bridge.on_pose(est.x_mm, est.y_mm, est.yaw_deg, time.time())

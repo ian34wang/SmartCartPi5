@@ -97,6 +97,7 @@ SmartCartPi5/
 │   │   ├── state_machine.py    購物流程狀態機
 │   │   ├── cart.py             購物車內容（刷條碼、秤重比對過的）
 │   │   ├── shopping_list.py    購物清單（打算買的）與購物車對帳
+│   │   ├── promotions.py       優惠規則引擎（滿額、組合、多件）
 │   │   ├── weight.py           HX711 讀數 → 公克
 │   │   ├── weight_calibration.py  秤重校正的計算
 │   │   └── health_passport.py  健康護照規則
@@ -114,6 +115,7 @@ SmartCartPi5/
 │       ├── layout.py           平面圖、貨架代碼、里程計 ↔ 平面圖
 │       ├── navigation.py       導航路線（格點 A*）
 │       └── vision.py           ArUco 定位點、貨架消失點
+├── ai/agent.py                 AI 購物助理（Gemini Agent：工具呼叫；要網路與 GEMINI_API_KEY）
 ├── drivers/                    硬體存取（只把資料讀進來）
 │   ├── uart_receiver.py        MCU 封包（也是 UART 硬體測試工具）
 │   ├── barcode_scanner.py      USB 條碼掃描器（evdev 獨佔）
@@ -127,7 +129,7 @@ SmartCartPi5/
 │   ├── workers.py              背景執行緒
 │   └── templates/
 │       ├── index.html          15 頁單頁應用（產生的，不要手改）
-│       └── vendor/jszhuyin/    第三方注音選字引擎（MIT，原封不動）
+│       └── vendor/             第三方前端程式（原封不動）：jszhuyin/ 注音選字（MIT）、marked/ Markdown 轉 HTML（MIT）、dompurify/ 過濾 HTML（Apache-2.0／MPL-2.0）
 ├── design-cart-ui/*.dc.html    畫面設計稿（index.html 的來源）
 ├── tools/                      終端機工具（校正、驗證、後台、分析）
 ├── tests/                      自動化測試（都不需要硬體）；run_all.py 一次跑完
@@ -169,6 +171,9 @@ sudo rfkill unblock bluetooth    # 藍牙打不開時
 
 # 4. 資料庫（--init 會寫入 5 筆測試商品、2 筆測試會員；正式商品用 product_admin 建）
 python3 -m database.db_manager --init
+
+# 5. AI 助理的金鑰（Google AI Studio 申請），寫進 ~/.bashrc
+echo 'export GEMINI_API_KEY=你的金鑰' >> ~/.bashrc
 ```
 
 ### 每天開機
@@ -447,13 +452,100 @@ $$
 不會叫出系統螢幕鍵盤；接實體鍵盤照樣能打。沒有鍵盤也能用範圍篩選加捲動找。
 搜尋框裡按 Esc 只會離開搜尋框，不會關掉程式。
 
-### 優惠
+### 優惠（11-30 重構，`core/shopping/promotions.py`）
 
-- **特價**：有折扣的商品（已在購物車的標「已套用」）。
-- **搭配**：購物車裡商品的 `pairs_with`，還沒拿的。
-- **推薦**：跟偏好沒衝突、在剩餘預算內、有貨架位置、還沒拿的，依折扣與價格排序。
+上方三個分頁 **[ 個人推薦 ][ AI 助理 ][ 促銷活動 ]**：
 
-健康護照有衝突的不出現在搭配與推薦。每張卡片可以「導航去貨架」，最多 6 張。
+| 分頁 | 內容 |
+|---|---|
+| 個人推薦 | 本次已省（原價合計 − 應付）；**已套用**（單品特價 + 優惠規則）；**差一點就能用**（進度條、還缺的商品附導航與＋清單） |
+| AI 助理 | Agent 對話（見下一節）；快捷問題；問題框用同一組注音鍵盤 |
+| 促銷活動 | 進行中的所有優惠：活動廣告在前，規則類自動寫說明（例如「綠茶、優酪乳 一起買 $680」） |
+
+**優惠種類**（`promotions` 資料表；單品打折照舊是商品的 `discount_pct`）：
+
+| 種類 | 規則 | 參數 |
+|---|---|---|
+| `threshold` 滿額折扣 | 小計 $\ge T$ 折 $D$ 元 | `min_total` $T$、`off` $D$ |
+| `bundle` 組合優惠 | 整組都有算 $P_b$ 元（同一條碼寫兩次 = 要兩件） | `items`、`price` $P_b$ |
+| `multibuy` 單品多件 | 同品項 $n$ 件算 $P_n$ 元，可以套好幾次 | `barcode`、`qty` $n$、`price` $P_n$ |
+| `ad` 活動廣告 | 不影響價格，只在促銷活動頁顯示 | `items`（相關商品，可空） |
+
+每筆都可以設開始／結束日期、停用。
+
+**算法**。購物車第 $i$ 項單價 $p_i$（已套用單品打折）、件數 $q_i$，小計 $S = \sum_i p_i q_i$：
+
+1. **組合與多件**：套用一次省 $s = \sum(\text{組內各件 } p_i) - P$（多件：$s = n\,p - P_n$），$s \le 0$ 的不套。
+   從「一次省最多」的開始套，套一次就扣掉用掉的件數再重算。**同一件商品只會被一個組合或多件用掉**；
+   組合價取代單品打折（$s$ 用打折後單價算，所以不疊加）。
+2. **滿額**：$S' = S - \sum s$；門檻 $T \le S'$ 的滿額優惠只取折最多的那一個。
+3. **應付** $= S' - D$。
+
+**差一點**：滿額還差 $T - S'$；組合還缺哪些商品；多件還差幾件。依 $\dfrac{\text{省下的錢}}{\text{還要多花的錢}}$ 由大到小排；
+購物清單上已打算買的會標「都在購物清單上」。
+
+**結帳真的扣錢**：購物頁「購物車內」下面列每個優惠的折抵，右下角顯示應付與省多少；結帳頁列出原價、特價折抵、每個優惠、應付；
+比對中商品的「加入後總額」、錢包管家都用折後應付；交易紀錄記下 `discount`（總折扣）與 `discounts`（各項）。
+購物車裡的單價是放進車那一刻鎖定的特價，之後改折扣不影響車裡已有的。
+
+**管理**（`tools/product_admin.py`）：
+
+```bash
+python3 -m tools.product_admin promo-import data/promos_demo.csv    # 展示用：滿額 2 個、組合 1、多件 2、活動 1
+python3 -m tools.product_admin promo-list
+python3 -m tools.product_admin promo-add --kind threshold --title "滿 500 折 50" --min-total 500 --off 50
+python3 -m tools.product_admin promo-add --kind bundle --title "早餐組合" --items "條碼;條碼" --price 99
+python3 -m tools.product_admin promo-add --kind multibuy --title "水 2 瓶 $90" --barcode 條碼 --qty 2 --price 90
+python3 -m tools.product_admin promo-add --kind ad --title "週末飲料節" --body "..." --tag 限時 --start 2026-12-05 --end 2026-12-07
+python3 -m tools.product_admin promo-off 3          # promo-on 恢復、promo-delete 刪除
+```
+
+優惠 CSV 欄位：`kind,title,body,tag,start,end,min_total,off,items,barcode,qty,price`（用不到的留空）。條碼不在商品資料庫會擋下。
+
+### AI 購物助理（Agent，`ai/agent.py`）
+
+用 Gemini（`google-genai`）的**自動函式呼叫**：模型在迴圈裡自己決定呼叫哪些工具、看結果再決定下一步，直到能回答。
+設 $s_t$ 是第 $t$ 步 AI 手上的資訊（$s_0$ = 問題 + 系統說明），
+
+$$
+a_t = \text{LLM}(s_t);\quad a_t \text{ 是工具呼叫} \Rightarrow o_t = \text{tool}(a_t),\ s_{t+1} = s_t \cup \{a_t, o_t\};\quad a_t \text{ 是文字} \Rightarrow \text{結束}
+$$
+
+（$a_t$：模型第 $t$ 步的輸出；$o_t$：工具回傳的結果；最多呼叫 `ai.max_tool_calls` 次。）
+
+| 工具 | 背後 | 會不會改東西 |
+|---|---|---|
+| `search_products(query)` | 搜尋頁的 `search_products` | 只讀 |
+| `get_shopping_status()` | 購物車、應付、套用的優惠、清單、預算、健康設定、差一點的優惠 | 只讀 |
+| `get_promotions()` | 進行中的優惠 | 只讀 |
+| `add_to_shopping_list(barcode, quantity)` | `list_add` | 改清單（可隨時刪） |
+| `start_navigation(barcode)` | `set_nav_target` | 開始導航（可隨時取消） |
+
+**購物車、結帳、付款不給 AI 碰**。回答在背景執行緒跑（要幾秒），畫面先顯示「思考中」；回答下面附 AI 加過清單／導航過的商品與回答提到的商品（導航、＋清單）。
+同一次購物是同一段對話，登出或換下一位顧客就清空。
+
+AI 的回答是 Markdown（粗體、條列、表格）：前端用第三方 [marked](https://github.com/markedjs/marked) 轉成 HTML，再用 [DOMPurify](https://github.com/cure53/DOMPurify) 濾掉 `<script>`、事件屬性等危險內容（模型輸出不能直接信任）；連結和圖片也拿掉只留文字，因為機台上點連結會讓畫面跳離 app。兩個檔都放在 `ui/templates/vendor/`，離線可用；沒載入時退回純文字。顧客自己打的問題一律當純文字顯示。
+
+設定：
+
+```bash
+pip install -U google-genai
+export GEMINI_API_KEY=你的金鑰          # Google AI Studio 申請；寫進 ~/.bashrc 就不用每次打。不要寫進 config.json 或 git
+```
+
+模型名稱用 `config.json` 的 `ai.model`（沒設用 `gemini-3.5-flash-lite`：12-01 實測免費金鑰 2.5 系列已 404、3.x Flash 尖峰常 503；不是每把金鑰都能用別名 `gemini-flash-latest`），`ai.max_tool_calls` 預設 8。
+列出你的金鑰能用的模型，再用 `config.update_section` 寫進去（不會弄亂 config.json）：
+
+```bash
+python3 -c "from google import genai; from google.genai import types; c = genai.Client(http_options=types.HttpOptions(api_version='v1beta')); [print(m.name) for m in c.models.list() if 'generateContent' in (m.supported_actions or [])]"
+python3 -c "from core import config; config.update_section('ai', {'model': 'gemini-3.8-flash'})"
+```
+
+**伺服器忙（503）、額度暫時用完（429）**：SDK 先自己重試 3 次（指數退避）；還是不行就換 `ai.fallback_models`
+（沒設：`gemini-3.8-flash`、`gemini-3.1-flash-lite`）的下一個模型，帶著對話紀錄重問。
+模型不能用（404）也換下一個。這一題如果已經做過加清單、導航，就不重問（免得做兩次），直接顯示錯誤。API 版本固定用 `v1beta`（跟 `models.list` 一致；3.x 版套件預設改成 `v1`，會讓清單上看得到的模型回 404）。套件用最新版 `pip install -U google-genai`（3.6.1 與 1.75 都測過自動函式呼叫）。
+沒有金鑰、沒裝套件、連不上網路、404（模型不能用）都會在對話區用中文講原因與怎麼修，不會假裝有回答。
+⚠ 送給 Gemini 的資料包含購物車、清單和**健康設定（過敏原等）**。
 
 ---
 
@@ -464,7 +556,8 @@ $$
 | `products` | 條碼、名稱、單價、標準重量與容差、成分標籤、貨架、折扣、搭配 |
 | `members` | 會員代碼與名稱（登入是刷會員條碼，沒有密碼） |
 | `member_preferences` | 過敏原、葷素、宗教飲食、上次預算 |
-| `transactions`、`transaction_items` | 交易與明細，出場時間 |
+| `transactions`、`transaction_items` | 交易與明細，出場時間，優惠折扣（`discount`、`discounts`） |
+| `promotions` | 優惠活動：滿額、組合、多件、活動廣告（`core/shopping/promotions.py`） |
 | `staff` | 店員工作證 |
 | `assistance_requests` | 協助請求與處理人 |
 
@@ -486,6 +579,7 @@ python3 -m tools.product_admin staff-list  | staff-add  | staff-delete <代碼>
 python3 -m tools.product_admin assist-list [--all]
 python3 -m tools.product_admin assist-resolve <id|all> --by STAFF-0001
 python3 -m tools.product_admin tx-list [--member MEMBER-0001] [--limit 20]
+python3 -m tools.product_admin promo-list | promo-add ... | promo-import <csv> | promo-on/off/delete <id>   # 見〈優惠〉
 ```
 
 所有指令都可以加 `--db <路徑>`；`add`、`edit` 可以加 `--port`、`--baud` 指定秤的 UART。
@@ -1101,6 +1195,7 @@ $$T = \max\left(\lceil 1.5\,T_{\min}\rceil,\ \lceil 6\,\sigma_s \rceil,\ T_{\tex
 | | `hall`、`corridor`、`shelves`、`slots`… | 覆蓋程式內建的平面圖（m） | 不覆蓋，用 11-26 實際場地 |
 | `vision` | `anchor_marker_size_m`、`camera_height_m`、`camera_forward_m`、`proc_width` | 標記邊長、相機高度、相機在感測器前方幾公尺、處理寬度；其他（`undistort_alpha` 等）見 `core/config.py` 的 `VISION_DEFAULTS` | 0.15 m、0.52 m、0.35 m、1280 |
 | `barcode_scanner` | `device_name_hint`、`key_timeout_sec` | 掃描器名稱關鍵字、一次掃碼的按鍵間隔上限 | `USBKey`、0.1 秒 |
+| `ai` | `model`、`fallback_models`、`max_tool_calls` | AI 助理的 Gemini 模型、忙碌時依序改用的備用模型、一次回答最多呼叫幾次工具（金鑰在環境變數 `GEMINI_API_KEY`） | 沒設：`gemini-3.5-flash-lite`、`[gemini-3.8-flash, gemini-3.1-flash-lite]`、8 |
 
 ---
 
@@ -1234,14 +1329,15 @@ python3 tests/run_all.py
 
 | 測試 | 內容 | 項目 |
 |---|---|---|
-| `test_app_gui_bridge.py` | Bridge 端對端：整趟購物流程、17 種錯誤情境、精靈、偏好、交易、店員、健康護照、錢包、優惠、平面圖、機器視覺（合成影像）、推送、JsApi、多執行緒、搜尋與購物清單對帳 | 286 |
+| `test_app_gui_bridge.py` | Bridge 端對端：整趟購物流程、17 種錯誤情境、精靈、偏好、交易、店員、健康護照、錢包、優惠、平面圖、機器視覺（合成影像）、推送、JsApi、多執行緒、搜尋與購物清單對帳、優惠結帳、AI Agent 工具 | 307 |
 | `test_gate_model.py` | 門口判定：即時 = 重播 = 記錄檔重播 | 23 |
+| `test_promotions.py` | 優惠規則引擎：組合／多件／滿額的套用順序、同一件只用一次、差一點、清單、參數檢查 | 20 |
 | `test_gate_monitor.py` | 門口判定的方向、門檻、確認、航向 | 34 |
 | `test_calibrate_gate_beacons.py` | 門口校正的計算與錄音流程 | 37 |
 | `test_calibrate_weight.py` | 秤重校正 | 30 |
 | `test_calibrate_optical_flow.py` | 光流校正、座標轉換 | 27 |
 | `test_odometry_track.py` | 行駛軌跡重播與誤差指標 | 22 |
-| `test_ui_layout.py` | 15 頁版面與前端互動（要 playwright，沒裝就略過） | 51 |
+| `test_ui_layout.py` | 15 頁版面與前端互動（要 playwright，沒裝就略過） | 53 |
 
 測試用的都是跟正式運作**同一個入口**（例如 `Bridge.on_hardware_barcode` / `on_weight_sample` / `on_gate_crossing`），不是另開一條測試旁路。
 `test_app_gui_bridge.py` 每次只餵一筆秤重讀數，所以把穩定窗關掉（其他參數照 `config.json`）；穩定窗由 `test_calibrate_weight.py` 用真實錄音重播驗證。
@@ -1286,6 +1382,8 @@ python3 tests/run_all.py
 | 11-23 | 健康護照、錢包管家、找貨（平面圖 + 推車位置）、優惠改成資料驅動；地上定位點與貨架消失點；行駛軌跡工具；專案整理（見下） |
 | 11-26 | 前方相機改裝成轉 180°（軟體翻回、內參換算）、加一台 USB 攝影機 C270；場地架好：平面圖照 CAD 圖改成實際尺寸（單位公尺、兩座貨架），拿掉「一格幾公尺」`store.unit_m`，啟動時改成檢查平面圖是否合理；導航 A*、地圖朝向箭頭；定位標記改成由標記方向定出完整位置與航向，可以貼多張 |
 | 11-30 | 商品分三層：搜尋（全庫，注音鍵盤＋第三方 JSZhuyin 選字）→ 購物清單 → 購物車，清單照先後順序跟購物車對帳；底部導覽改成搜尋、導航、購物、優惠、我的，清單併進購物頁；結帳改成購物頁右下角按鈕 + 確認視窗，結帳頁拿掉導覽列；導航從「導航」按鈕跳轉、導航頁顯示「正在導航到 ○○」與取消鈕；導航到達自動結束；`--nav-only` 改成 `--direct` 直接模式（全功能，只跳過登入與門口 BLE） |
+| 11-30 | 優惠重構：[ 個人推薦 ][ AI 助理 ][ 促銷活動 ]；規則引擎（滿額、組合、多件）結帳真的扣錢、交易記折扣；`product_admin promo-*`；AI 助理做成 Agent（Gemini 自動函式呼叫：搜商品、看購物狀態與優惠、加清單、導航） |
+| 12-01 | AI 回答用 Markdown 顯示（第三方 marked＋DOMPurify，離線；連結、圖片拿掉） |
 
 ### 11-23 專案整理
 

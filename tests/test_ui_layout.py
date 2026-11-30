@@ -64,10 +64,17 @@ function payload(over) {
                      health:"含花生（過敏原：花生）", wanted:1, fulfilled:1, remaining:0, done:true, can_nav:false}, NAV_R2)
     ], remaining_qty: 1, remaining_cost: 25, done_count: 1},
     nav: window.__nav,
-    promotions: [
-      {kind:"discount", barcode:"SALAD", title:"特價 即期沙拉", body:"原價 $60 → $30", health:"", can_nav:false},
-      {kind:"pick", barcode:"PEANUT", title:"適合你：花生醬", body:"$80", health:"", can_nav:true}
-    ],
+    cart_subtotal: 25, cart_discounts: [],
+    promotions: {
+      personal: {saved: 30, applied: [{kind:"threshold", kind_name:"滿額折扣", title:"滿 $300 折 $30", detail:"已達門檻", saved:30, products:[]}],
+        near: [{kind:"multibuy", kind_name:"單品多件", title:"花生醬 2 件 $128", detail:"再拿 1 件", saved:32, progress:0.5,
+                products:[{barcode:"PEANUT", name:"花生醬", price:80, shelf_text:"右架・右側・後段", can_nav:true, health:""}]}],
+        },
+      ai: {quick:["用購物車做菜"], busy:false, error:null,
+           messages:[{role:"user", text:"可以做什麼？"},
+                     {role:"ai", text:"可以做花生醬吐司", products:[{barcode:"PEANUT", name:"花生醬", price:80, shelf_text:"右架", can_nav:true, health:""}]}]},
+      events: [{tag:"限時", title:"週末飲料節", period:"12/5–12/7", body:"第二件 6 折",
+                products:[{barcode:"SALAD", name:"即期沙拉", price:30, shelf_text:"", can_nav:false, health:""}]}]},
     store: STORE, cart_pos: {status: "none"}
   }, over || {});
 }
@@ -426,14 +433,72 @@ async def main():
             failures.append(f"注音鍵盤不對：kb={kb} cand={cand} q1={q1!r} q2={q2!r} q3={q3!r} closed={closed} {calls}")
         await page.click(".screen.active .navitem[data-tab='promotions']")
         await page.wait_for_timeout(150)
-        n_cards = await page.evaluate("document.querySelectorAll('#f-promo-cards .card').length")
-        n_cta = await page.evaluate("document.querySelectorAll('#f-promo-cards .card-cta').length")
-        if n_cards == 2 and n_cta == 1:
-            print("  優惠：卡片由 payload 產生，可導航的才有按鈕  OK")
+        pr = await page.evaluate("""() => [Array.from(document.querySelectorAll('#screen-promotions .promo-tab')).map(e => e.textContent + (e.classList.contains('active') ? '*' : '')).join(','),
+            document.querySelectorAll('#f-promo-cards .pcard.applied').length, document.querySelectorAll('#f-promo-cards .pcard:not(.applied)').length,
+            document.getElementById('f-ai-panel').hidden, !!document.querySelector('#f-promo-cards .promo-sample')]""")
+        await page.click("#screen-promotions .promo-tab[data-ptab='ai']")
+        await page.wait_for_timeout(100)
+        ai = await page.evaluate("""() => [document.getElementById('f-promo-cards').hidden, document.getElementById('f-ai-panel').hidden,
+            document.querySelectorAll('#f-ai-msgs .ai-msg').length, document.querySelectorAll('#f-ai-msgs .pp-row').length,
+            document.querySelectorAll('#f-ai-quick .scope-chip').length]""")
+        calls = await calls_after("document.querySelector('#f-ai-quick .scope-chip').click()")
+        quick_ok = has(calls, "ai_ask", "用購物車做菜")
+        # 問題框用同一組注音鍵盤：打 ㄏㄨㄚ ㄕㄥ 選「花生」→ 送出
+        await page.click("#f-ai-q")
+        await page.wait_for_timeout(200)
+        kb = await page.evaluate("[document.getElementById('f-ai-kbd').hidden, document.getElementById('f-kbd').hidden]")
+        for ch in ("ㄏ", "ㄨ", "ㄚ"):
+            await page.click(f"#f-ai-kbd .kbd-key:text-is('{ch}')")
+        await page.click("#f-ai-kbd .kbd-key:has-text('空白')")
+        for ch in ("ㄕ", "ㄥ"):
+            await page.click(f"#f-ai-kbd .kbd-key:text-is('{ch}')")
+        await page.click("#f-ai-kbd .kbd-key:has-text('空白')")
+        await page.wait_for_timeout(100)
+        cands = await page.evaluate("Array.from(document.querySelectorAll('#f-ai-kbd .kbd-cand')).slice(0, 5).map(e => e.textContent)")
+        await page.screenshot(path=str(OUT / "shot_promotions_ai.png"))
+        await page.click("#f-ai-kbd .kbd-key:has-text('空白')")       # 送出第一個候選字
+        typed = await page.input_value("#f-ai-q")
+        calls = await calls_after("document.querySelector('#f-ai-panel .ai-input .act-btn').click()")
+        after = await page.evaluate("[document.getElementById('f-ai-q').value, document.getElementById('f-ai-kbd').hidden]")
+        await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.promotions.ai.busy = true;
+            p.promotions.ai.error = '沒有設定 GEMINI_API_KEY'; window.APP.render(p); })""")
+        busy = await page.evaluate("[!!document.querySelector('#f-ai-msgs .thinking'), (document.querySelector('#f-ai-msgs .ai-err')||{}).textContent]")
+        # AI 回覆用 Markdown 顯示（marked＋DOMPurify），使用者訊息維持純文字
+        await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.promotions.ai.busy = false;
+            p.promotions.ai.error = ''; p.promotions.ai.messages = [
+              {role: 'user', text: '<b>有什麼</b>'},
+              {role: 'ai', text: '店裡有：\\n- **綠茶**（$300）\\n- **優酪乳**（$450）\\n\\n| 商品 | 價格 |\\n|---|---|\\n| 瓶裝水 | $50 |\\n\\n[官網](https://example.com) <img src=x onerror=\"window.__xss=1\">'}];
+            window.APP.render(p); })""")
+        await page.wait_for_timeout(100)
+        md = await page.evaluate("""() => { const a = document.querySelector('#f-ai-msgs .ai-msg.ai.md'), u = document.querySelector('#f-ai-msgs .ai-msg.user');
+            return [!!(window.marked && window.DOMPurify), a ? a.querySelectorAll('strong').length : -1, a ? a.querySelectorAll('li').length : -1,
+                    a ? a.querySelectorAll('td').length : -1, a ? (a.innerHTML.includes('onerror') || a.querySelectorAll('img, a').length > 0 || !a.textContent.includes('官網')) : null, !!window.__xss,
+                    u ? u.textContent : null, u ? u.querySelectorAll('b').length : -1, a ? a.textContent.includes('**') : null]; }""")
+        await page.screenshot(path=str(OUT / "shot_promotions_ai_md.png"))
+        if md == [True, 2, 2, 2, False, False, "<b>有什麼</b>", 0, False]:
+            print("  AI 回覆：Markdown 粗體／條列／表格有渲染、<img>／連結拿掉只留文字、使用者訊息不轉 HTML  OK")
         else:
-            failures.append(f"優惠卡片不對：{n_cards} 張、{n_cta} 個按鈕")
+            failures.append(f"AI Markdown 顯示不對：{md}")
+        await page.click("#screen-promotions .promo-tab[data-ptab='events']")
+        ev = await page.evaluate("""() => [document.querySelectorAll('#f-promo-cards .pcard').length,
+            document.querySelectorAll('#f-promo-cards .pp-row .act-btn:not(.primary)').length, document.getElementById('f-ai-panel').hidden]""")
+        await page.screenshot(path=str(OUT / "shot_promotions_events.png"))
+        await page.click("#screen-promotions .promo-tab[data-ptab='personal']")
+        if pr == ["個人推薦*,AI 助理,促銷活動", 1, 1, True, False] and ev == [1, 0, True]:
+            print("  優惠：[ 個人推薦 ][ AI 助理 ][ 促銷活動 ] 三個分頁（已套用／差一點、活動卡片）  OK")
+        else:
+            failures.append(f"優惠頁不對：{pr} {ev}")
+        if ai == [True, False, 2, 1, 1] and quick_ok:
+            print("  AI 助理：對話（回答附商品按鈕）、快捷問題呼叫 ai_ask  OK")
+        else:
+            failures.append(f"AI 助理分頁不對：{ai} quick={quick_ok}")
+        if (kb == [False, True] and cands and cands[0] == "花生" and typed.startswith("花生") and has(calls, "ai_ask", typed)
+                and after == ["", True] and busy == [True, "沒有設定 GEMINI_API_KEY"]):
+            print("  AI 助理：問題框用同一組注音鍵盤（ㄏㄨㄚ ㄕㄥ → 花生）、送出、思考中、錯誤訊息  OK")
+        else:
+            failures.append(f"AI 輸入不對：kb={kb} cands={cands} typed={typed!r} after={after} busy={busy} {calls}")
         await page.screenshot(path=str(OUT / "shot_promotions.png"))
-        await page.click("#f-promo-cards .card-cta")
+        await page.click("#f-promo-cards .pp-row .act-btn:not(.primary)")
         await page.wait_for_timeout(150)
         active = await page.evaluate("document.querySelector('.screen.active').id")
         if active == "screen-navigation":

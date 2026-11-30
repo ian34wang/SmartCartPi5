@@ -19,9 +19,12 @@ core/store/vision.py
        f = normalize(ẑ − (ẑ·n) n)   光軸投影到地面 = 車頭方向（ẑ = (0, 0, 1)）
        r = f × n                    車身右方
        forward = g·f，lateral = g·r  標記在推車前方幾公尺、右方幾公尺
+       φ = atan2(u·r, u·f)          u = R 的第二欄（標記上緣方向）：標記上緣在車頭方向右邊幾度
    不需要知道相機的俯角：地面方向直接由標記本身量出來。
-   ui/bridge.py：推車位置 = 定位點 − (lateral, forward)（航向固定朝店內，
-   右方 = +x、前方 = +y）。水平距離 √(forward² + lateral²) ≤ vision.anchor_trigger_m 才採用（越近越準）。
+   ArUco 標記不是旋轉對稱的，所以從任何角度看到它都分得出上緣在哪：店裡可以貼好幾張（不同編號），
+   每張在平面圖上的位置與上緣方向寫在 config.json 的 store.markers，看到任何一張就能同時定出推車的位置與
+   航向（core/store/layout.pose_from_marker）。水平距離 √(forward² + lateral²) ≤ vision.anchor_trigger_m
+   才採用（越近越準）。
 
 2. 消失點航向（vanishing_point + vp_offset_deg + heading_from_vp）
    貨架都跟平面圖的座標軸平行，所以貨架的水平邊（層板、上下緣，還有地磚縫）在影像上交於一個消失點 (u, v)。
@@ -137,17 +140,25 @@ def heading_from_vp(delta_deg: float, heading_estimate_deg: float) -> float:
 
 @dataclass(frozen=True)
 class AnchorSighting:
-    forward_m: float    # 標記在推車前方幾公尺
-    lateral_m: float    # 標記在推車右方幾公尺（左邊為負）
+    forward_m: float    # 標記中心在推車（相機正下方）前方幾公尺
+    lateral_m: float    # 標記中心在推車右方幾公尺（左邊為負）
     height_m: float     # 由標記算出來的相機離地高度
+    marker_id: int = -1           # 看到的是哪一張標記
+    marker_dir_deg: float = 0.0   # 標記「上緣方向」在車頭方向右邊幾度（左為負），見 floor_pose
 
     @property
     def ground_m(self) -> float:
         return math.hypot(self.forward_m, self.lateral_m)
 
 
-def floor_pose(rvec, tvec) -> AnchorSighting:
-    """solvePnP 的結果 → 標記相對推車的水平位置（公式見檔案開頭）。"""
+def floor_pose(rvec, tvec, marker_id: int = -1) -> AnchorSighting:
+    """solvePnP 的結果 → 標記相對推車的水平位置與方向（公式見檔案開頭）。
+
+    標記自己的座標：x 往印出來的右邊、y 往**上緣**（印的時候箭頭那一邊）。R 的第二欄 u 是上緣方向在相機座標的
+    向量，投影到地面後跟車頭方向 f、右方 r 比：
+        φ = atan2(u·r, u·f)      標記上緣在車頭方向右邊幾度
+    平面圖上標記上緣的方向是 θ_m（config 的 up_deg），推車航向 θ_c = θ_m + φ（core/store/layout.pose_from_marker）。
+    """
     R, _ = cv2.Rodrigues(np.asarray(rvec, dtype=np.float64))
     t = np.asarray(tvec, dtype=np.float64).reshape(3)
     n = R[:, 2]
@@ -158,18 +169,25 @@ def floor_pose(rvec, tvec) -> AnchorSighting:
     f = z - (z @ n) * n
     f /= np.linalg.norm(f)
     r = np.cross(f, n)
-    return AnchorSighting(float(g @ f), float(g @ r), float(-(n @ t)))
+    u = R[:, 1] - (R[:, 1] @ n) * n
+    phi = math.degrees(math.atan2(float(u @ r), float(u @ f)))
+    return AnchorSighting(float(g @ f), float(g @ r), float(-(n @ t)), int(marker_id), phi)
 
 
 class AnchorDetector:
-    """在灰階影像（已去畸變）裡找地上的定位點 ArUco 標記，回傳 AnchorSighting，沒看到回 None。"""
+    """在灰階影像（已去畸變）裡找地上的定位點 ArUco 標記。
+
+    marker_ids：認得的標記編號（一個 int 或一串）。detect() 回傳最近的那一張（沒看到回 None），
+    detect_all() 回傳全部。每張標記都是同一個邊長。
+    """
 
     DICT = "DICT_4X4_50"
 
-    def __init__(self, marker_id: int, size_m: float, K):
+    def __init__(self, marker_ids, size_m: float, K):
         if cv2 is None or not hasattr(cv2, "aruco"):
             raise RuntimeError("這份 OpenCV 沒有 aruco 模組（要 opencv-contrib-python，或 Debian 的 python3-opencv）")
-        self.marker_id = int(marker_id)
+        ids = [marker_ids] if isinstance(marker_ids, (int, np.integer)) else list(marker_ids)
+        self.marker_ids = {int(i) for i in ids}
         self.size_m = float(size_m)
         self.K = np.asarray(K, dtype=np.float64)
         h = self.size_m / 2
@@ -182,20 +200,29 @@ class AnchorDetector:
         else:                                                         # 舊版 API
             params = cv2.aruco.DetectorParameters_create()
             self._detect = lambda img: cv2.aruco.detectMarkers(img, dictionary, parameters=params)
+        self.last_corners: Optional[np.ndarray] = None
+
+    def detect_all(self, gray: np.ndarray) -> List[Tuple[AnchorSighting, np.ndarray]]:
+        """影像裡每一張認得的標記：(AnchorSighting, 四個角 4×2)，由近到遠。"""
+        corners, ids, _ = self._detect(gray)
+        out = []
+        if ids is None:
+            return out
+        for c, i in zip(corners, ids.flatten()):
+            if int(i) not in self.marker_ids:
+                continue
+            pts = c.reshape(4, 2).astype(np.float64)
+            ok, rvec, tvec = cv2.solvePnP(self._obj, pts, self.K, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+            if ok:
+                out.append((floor_pose(rvec, tvec, int(i)), pts))
+        out.sort(key=lambda x: x[0].ground_m)
+        return out
 
     def detect(self, gray: np.ndarray) -> Optional[AnchorSighting]:
-        """last_corners：這次找到的標記四個角（像素，4×2），沒找到是 None（預覽畫框用）。"""
-        self.last_corners: Optional[np.ndarray] = None
-        corners, ids, _ = self._detect(gray)
-        if ids is None:
-            return None
-        for c, i in zip(corners, ids.flatten()):
-            if int(i) == self.marker_id:
-                self.last_corners = c.reshape(4, 2)
-                ok, rvec, tvec = cv2.solvePnP(self._obj, c.reshape(4, 2).astype(np.float64), self.K, None,
-                                              flags=cv2.SOLVEPNP_IPPE_SQUARE)
-                return floor_pose(rvec, tvec) if ok else None
-        return None
+        """最近的那一張；last_corners 是它的四個角（像素，4×2），沒找到是 None（預覽畫框用）。"""
+        found = self.detect_all(gray)
+        self.last_corners = found[0][1] if found else None
+        return found[0][0] if found else None
 
 
 def make_marker(marker_id: int, pixels: int = 600) -> np.ndarray:

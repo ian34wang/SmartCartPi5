@@ -955,4 +955,7 @@ def load_state_machine_config(raw: Optional[dict] = None) -> dict:
     cfg["unscanned_change_timeout_sec"] = weight_cfg.get("unscanned_change_timeout_sec", 8.0)
     cfg["settle_window_sec"] = weight_cfg.get("settle_window_sec", 0.0)
     cfg["settle_band_g"] = weight_cfg.get("settle_band_g", 2.0)
+    # 狀態機本身不用，給秤重校正的放入重播建檔用（跟 tools/product_admin.py 同一個自動容差規則）
+    cfg["auto_tolerance_ratio"] = weight_cfg.get("auto_tolerance_ratio", 0.10)
+    cfg["min_tolerance_g"] = weight_cfg.get("min_tolerance_g", 0.0)
     return cfg

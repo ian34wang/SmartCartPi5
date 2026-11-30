@@ -1,0 +1,174 @@
+{
+  "verdict": "不夠",
+  "error": null,
+  "offset": -50231.19358506118,
+  "scale": 284.22033651790434,
+  "sigma_static_g": 4.000638276113453,
+  "zero_drift_g": 2.649352995726135,
+  "points": [
+    {
+      "label": "zero_start",
+      "mass_g": 0.0,
+      "level_raw": -62541.0,
+      "sigma_raw": 1525.5954,
+      "n": 110,
+      "residual_g": -43.31078685554709,
+      "drift_raw": 1140
+    },
+    {
+      "label": "load_1",
+      "mass_g": 306.0,
+      "level_raw": 46757.5,
+      "sigma_raw": 624.9159,
+      "n": 110,
+      "residual_g": 35.24473559249133,
+      "drift_raw": -161
+    },
+    {
+      "label": "load_2",
+      "mass_g": 392.0,
+      "level_raw": 80315,
+      "sigma_raw": 336.55019999999996,
+      "n": 107,
+      "residual_g": 67.31334535886552,
+      "drift_raw": 408.0
+    },
+    {
+      "label": "load_3",
+      "mass_g": 2000.0,
+      "level_raw": 512927.0,
+      "sigma_raw": 963.6899999999999,
+      "n": 112,
+      "residual_g": -18.585860235989053,
+      "drift_raw": 1117.0
+    },
+    {
+      "label": "zero_end",
+      "mass_g": 0.0,
+      "level_raw": -61788.0,
+      "sigma_raw": 1636.7903999999999,
+      "n": 110,
+      "residual_g": -40.66143385982096,
+      "drift_raw": 627
+    }
+  ],
+  "push": {
+    "n": 308,
+    "max_abs_g": 16.539984638656787,
+    "p99_abs_g": 13.415648038119194,
+    "std_g": 4.537785318104422
+  },
+  "t_min": 10,
+  "t_rec": 25,
+  "drops": [
+    {
+      "label": "drop_1",
+      "mass_g": 275.0,
+      "outcome": "判成重量不符",
+      "commit_after_sec": null,
+      "overshoot_g": 42.48816304965317,
+      "extra_alerts": 0,
+      "detail": "放入前 -42.9 g → 穩定後 300.5 g（變化 +343.4 g，砝碼 275 g）；條碼 CAL-ITEM：預期重量變化 +275.0±27.5g，實測 +309.6g，超出容差上限（可能拿了不只一件，或拿錯商品）"
+    },
+    {
+      "label": "drop_2",
+      "mass_g": 275.0,
+      "outcome": "判成重量不符",
+      "commit_after_sec": null,
+      "overshoot_g": 418.70332523690956,
+      "extra_alerts": 0,
+      "detail": "放入前 -55.9 g → 穩定後 307.8 g（變化 +363.7 g，砝碼 275 g）；條碼 CAL-ITEM：預期重量變化 +275.0±27.5g，實測 +550.4g，超出容差上限（可能拿了不只一件，或拿錯商品）"
+    },
+    {
+      "label": "drop_3",
+      "mass_g": 275.0,
+      "outcome": "判成重量不符",
+      "commit_after_sec": null,
+      "overshoot_g": 506.9306502313699,
+      "extra_alerts": 0,
+      "detail": "放入前 -51.6 g → 穩定後 302.8 g（變化 +354.4 g，砝碼 275 g）；條碼 CAL-ITEM：預期重量變化 +275.0±27.5g，實測 +563.5g，超出容差上限（可能拿了不只一件，或拿錯商品）"
+    }
+  ],
+  "settle_window_sec": 0.0,
+  "settle_band_g": 25.0,
+  "settle_table": [
+    {
+      "window": 0.0,
+      "t_min": 10,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 15、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.2,
+      "t_min": 9,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 14、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.3,
+      "t_min": 10,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 15、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.4,
+      "t_min": 10,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 15、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.5,
+      "t_min": 9,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 14、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.6,
+      "t_min": 8,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 0.8,
+      "t_min": 8,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    },
+    {
+      "window": 1.0,
+      "t_min": 8,
+      "t_rec": 25,
+      "t_reason": "推車震動 1.5·T_min = 12、靜止雜訊 6σ_s = 25、人為下限 T_floor = 10，取最大的（靜止雜訊 6σ_s）",
+      "ok": 0,
+      "n": 3,
+      "latency": null
+    }
+  ],
+  "light_products": [],
+  "issues": [
+    "線性殘差最大 67.3 g，超過 10.0 g。可能是秤真的不線性、砝碼的標示重量不準，或放的位置不同讀數不同。分辨方法：把 306 g 和 2000 g 一起放上去錄一點（2306 g）——如果讀數的增加量剛好等於兩個各自增加量的和，秤是線性的，問題在砝碼標示。",
+    "放入測試 3/3 趟不正常（見逐趟結果）。",
+    "等穩定的時間試到 1 秒都還有不正常的放入——看逐趟結果：是不是放的時候手一直碰著、放完又去動它，或錄音在讀數穩定前就結束了。offset、scale 本身不受影響，仍可寫回。"
+  ]
+}

@@ -7,7 +7,7 @@ tools/product_admin.py
 條碼欄位：USB 掃描器本身就是鍵盤輸入，游標停在條碼提示上直接刷就會填進去並送出。
 
 標準重量：add／edit 會請你把商品放上推車的秤、按 Enter 現場量（同一顆 HX711、同一份 config.json
-校正值），量到的公克數當 standard_weight_g；容許誤差預設取 10%。秤連不上就報錯結束，沒有手動
+校正值），量到的公克數當 standard_weight_g；容許誤差預設取 max(重量 × weight.auto_tolerance_ratio, weight.min_tolerance_g)。秤連不上就報錯結束，沒有手動
 輸入的退路：手打的數字跟這台秤量出來的差多少沒人知道，用它建檔，購物時的比對就注定會偏。
 不需要重量的指令（list、delete、import、export、meta、member-*、staff-*…）沒接秤照樣能用。
 
@@ -28,11 +28,23 @@ tools/product_admin.py
     python3 -m tools.product_admin assist-list               # 待處理的協助請求（--all 含已處理）
     python3 -m tools.product_admin assist-resolve 3 --by STAFF-0001   # 手動標成已處理（all = 全部）
     python3 -m tools.product_admin tx-list                   # 最近的交易紀錄（--member 篩選、--limit 筆數）
+    python3 -m tools.product_admin promo-list                # 優惠活動（滿額、組合、多件、活動廣告）
+    python3 -m tools.product_admin promo-add --kind threshold --title "滿 500 折 50" --min-total 500 --off 50
+    python3 -m tools.product_admin promo-add --kind bundle --title "早餐組合" --items "471...;471..." --price 99
+    python3 -m tools.product_admin promo-add --kind multibuy --title "水 2 瓶 $80" --barcode 471... --qty 2 --price 80
+    python3 -m tools.product_admin promo-add --kind ad --title "週末飲料節" --body "..." --tag 限時 \
+        --start 2026-12-05 --end 2026-12-07 --items "471...;471..."
+    python3 -m tools.product_admin promo-import promos.csv   # CSV 批次新增（欄位見下）
+    python3 -m tools.product_admin promo-off 3               # 停用（promo-on 恢復，promo-delete 刪除）
 
     全部指令都可以加 --db /path/to/inventory.db 指定資料庫路徑（預設跟
     database/db_manager.py 一樣，是 database/inventory.db）；`add`/`edit`
     另外可以加 --port/--baud 指定秤重感測器的 UART 連接埠（預設讀
     config.json 的 serial 設定，跟購物車正式運作時同一份）。
+
+優惠 CSV（promo-import）欄位：kind,title,body,tag,start,end,min_total,off,items,barcode,qty,price
+    kind 是 threshold／bundle／multibuy／ad；start、end 寫 2026-12-05（結束日整天有效，空白 = 不限）；
+    items 用分號隔開（組合裡同一條碼寫兩次 = 要兩件）；用不到的欄位留空。規則見 core/shopping/promotions.py。
 
 CSV 格式（匯入/匯出都用這個欄位順序，第一行是標題列）：
     barcode,name,unit_price,standard_weight_g,weight_tolerance_g,tags,shelf,discount_pct,pairs_with
@@ -53,8 +65,8 @@ CSV 格式（匯入/匯出都用這個欄位順序，第一行是標題列）：
       手動打字猜）
     - weight_tolerance_g：容許誤差（公克）——同一項商品不同顆/包裝本身的
       重量落差、秤本身的雜訊，都要算在這裡面，太小的話正常操作也會一直誤
-      報異常，太大的話會抓不到真的偷竊/放錯商品。CSV 匯入沒有「自動 10%」
-      這件事——這欄位是必填的，要自動抓 10% 的話用互動輸入（`add`/`edit`）
+      報異常，太大的話會抓不到真的偷竊/放錯商品。CSV 匯入沒有自動容差
+      這件事——這欄位是必填的，要自動算的話用互動輸入（`add`/`edit`）
 """
 
 from __future__ import annotations
@@ -72,13 +84,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import config  # noqa: E402
 from core.store import layout as store_layout  # noqa: E402
 from core.shopping.health_passport import TAG_OPTIONS  # noqa: E402
+from core.shopping.weight import auto_tolerance_g  # noqa: E402
+from core.shopping.promotions import KIND_NAMES, Promotion, describe as describe_promo, validate as validate_promo  # noqa: E402
 from database.db_manager import DBManager, Member, Product, Staff  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 _CSV_FIELDS = ["barcode", "name", "unit_price", "standard_weight_g", "weight_tolerance_g"]
 _CSV_META_FIELDS = ["tags", "shelf", "discount_pct", "pairs_with"]
-_AUTO_TOLERANCE_RATIO = 0.10  # 自動容差 = 量到的標準重量 × 這個比例
+# 自動容差 = max(重量 × weight.auto_tolerance_ratio, weight.min_tolerance_g)，見 core/shopping/weight.py
 
 
 class WeightGaugeUnavailable(RuntimeError):
@@ -357,9 +371,12 @@ def _prompt_weight_and_tolerance(gauge: WeightGauge, existing: Optional[Product]
                   "（tools/calibrate_weight.py），然後重試。")
             weight = None
 
-    auto_tolerance = round(weight * _AUTO_TOLERANCE_RATIO, 1)
+    wcfg = config.section("weight")
+    auto_tolerance = auto_tolerance_g(weight, wcfg)
+    ratio = float(wcfg.get("auto_tolerance_ratio", 0.10))
+    floor = float(wcfg.get("min_tolerance_g", 0.0))
     tol_raw = input(
-        f"容許誤差（公克，直接按 Enter 用自動值 = 重量的 {_AUTO_TOLERANCE_RATIO*100:.0f}% "
+        f"容許誤差（公克，直接按 Enter 用自動值 = max(重量的 {ratio*100:.0f}%, {floor:g} g) "
         f"= {auto_tolerance}g；輸入 q 取消）："
     ).strip()
     if tol_raw.lower() == "q":
@@ -416,7 +433,7 @@ def _print_products(products: list[Product]) -> None:
     print(f"{'條碼':<16} {'名稱':<24} {'單價':>8} {'標準重量(g)':>12} {'容差(±g)':>10}  貨架 折扣  標籤／搭配")
     print("-" * 100)
     for p in products:
-        disc = f"{100 - p.discount_pct:g}折" if p.discount_pct else "—"
+        disc = f"{(100 - p.discount_pct) / 10:g} 折" if p.discount_pct else "—"
         extra = "、".join(p.tags) + (f"｜搭配 {','.join(p.pairs_with)}" if p.pairs_with else "")
         print(f"{p.barcode:<16} {p.name:<24} {p.unit_price:>8.0f} {p.standard_weight_g:>12.1f} {p.weight_tolerance_g:>10.1f}"
               f"  {p.shelf or '—':<4} {disc:<5} {extra}")
@@ -433,7 +450,7 @@ def cmd_list(db: DBManager, _args, _gauge: Optional[WeightGauge] = None) -> None
 def cmd_add(db: DBManager, args, gauge: WeightGauge) -> None:
     if args.barcode:
         # 命令列參數模式：條碼/名稱/單價可以先用參數給完，但**重量還是要現場
-        # 量**（沒有 --weight 這個參數）。容差一律自動抓量到重量的 10%。
+        # 量**（沒有 --weight 這個參數）。容差一律用自動值（core/shopping/weight.auto_tolerance_g）。
         missing = [n for n in ("name", "price") if getattr(args, n) is None]
         if missing:
             print(f"[錯誤] --barcode 有給的話，{missing} 也都要一起給（或乾脆不加 --barcode 走互動輸入）")
@@ -692,9 +709,97 @@ def cmd_tx_list(db: DBManager, args, _gauge: Optional[WeightGauge] = None) -> No
     for t in txs:
         who = "訪客" if t.is_guest else t.member_id
         print(f"#{t.id}  付款 {_fmt_t(t.paid_at)}　出場 {_fmt_t(t.exited_at)}　{who}　"
-              f"{t.item_count} 件　${t.total:.0f}　{t.payment_method or ''}")
+              f"{t.item_count} 件　${t.total:.0f}" + (f"（折 ${t.discount:.0f}）" if t.discount else "")
+              + f"　{t.payment_method or ''}")
+        for d in t.discounts:
+            print(f"    優惠：{d.get('title', '')}　−${float(d.get('saved', 0)):.0f}")
         for it in t.items:
             print(f"    {it.name}（{it.barcode}）×{it.quantity}　${it.subtotal:.0f}")
+
+
+def _parse_day(text: str, end: bool = False) -> Optional[float]:
+    """2026-12-05 → 當天 00:00（end=True 則 23:59:59）的時間戳；空白 → None（不限）。"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        t = time.mktime(time.strptime(text, "%Y-%m-%d"))
+    except ValueError:
+        raise ValueError(f"日期要寫成 2026-12-05：{text!r}") from None
+    return t + 86399 if end else t
+
+
+def _promo_from_fields(f: dict) -> Promotion:
+    kind = (f.get("kind") or "").strip()
+    params: dict = {}
+    try:
+        if kind == "threshold":
+            params = {"min_total": float(f["min_total"]), "off": float(f["off"])}
+        elif kind == "bundle":
+            params = {"items": _split(f.get("items") or ""), "price": float(f["price"])}
+        elif kind == "multibuy":
+            params = {"barcode": (f.get("barcode") or "").strip(), "qty": int(f["qty"]), "price": float(f["price"])}
+        elif kind == "ad":
+            params = {"items": _split(f.get("items") or "")}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"「{f.get('title', '')}」參數看不懂：{exc}") from None
+    p = Promotion(kind=kind, title=(f.get("title") or "").strip(), body=(f.get("body") or "").strip(),
+                  tag=(f.get("tag") or "").strip(), params=params,
+                  start_at=_parse_day(f.get("start") or ""), end_at=_parse_day(f.get("end") or "", end=True))
+    validate_promo(p)
+    return p
+
+
+def _check_promo_items(db: DBManager, p: Promotion) -> None:
+    for bc in p.items():
+        if db.get_product(bc) is None:
+            raise ValueError(f"「{p.title}」用到的條碼 {bc} 不在商品資料庫")
+
+
+def cmd_promo_list(db: DBManager, _args, _gauge: Optional[WeightGauge] = None) -> None:
+    promos = db.list_promotions()
+    if not promos:
+        print("（沒有優惠活動）用 promo-add 或 promo-import 新增")
+        return
+    names = {p.barcode: p.name for p in db.list_products()}
+    now = time.time()
+    for p in promos:
+        state = "進行中" if p.is_live(now) else ("停用" if not p.active else "不在期間")
+        period = f"{_fmt_t(p.start_at)} ~ {_fmt_t(p.end_at)}" if (p.start_at or p.end_at) else "不限期間"
+        print(f"#{p.id}  [{KIND_NAMES[p.kind]}] {p.title}　{state}　{period}" + (f"　標籤 {p.tag}" if p.tag else ""))
+        print(f"    {describe_promo(p, names)}")
+
+
+def cmd_promo_add(db: DBManager, args, _gauge: Optional[WeightGauge] = None) -> None:
+    p = _promo_from_fields({k: getattr(args, k, None) for k in
+                            ("kind", "title", "body", "tag", "start", "end", "min_total", "off", "items",
+                             "barcode", "qty", "price")})
+    _check_promo_items(db, p)
+    print(f"已新增優惠 #{db.add_promotion(p)}：{p.title}")
+
+
+def cmd_promo_import(db: DBManager, args, _gauge: Optional[WeightGauge] = None) -> None:
+    with open(args.csv_path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    promos = [_promo_from_fields(r) for r in rows]
+    for p in promos:                          # 先全部檢查過，再一起寫，不會只寫一半
+        _check_promo_items(db, p)
+    for p in promos:
+        db.add_promotion(p)
+    print(f"已新增 {len(promos)} 筆優惠")
+
+
+def cmd_promo_onoff(db: DBManager, args, _gauge: Optional[WeightGauge] = None) -> None:
+    on = args.command == "promo-on"
+    if not db.set_promotion_active(int(args.promo_id), on):
+        raise ValueError(f"沒有優惠 #{args.promo_id}")
+    print(f"優惠 #{args.promo_id} 已{'啟用' if on else '停用'}")
+
+
+def cmd_promo_delete(db: DBManager, args, _gauge: Optional[WeightGauge] = None) -> None:
+    if not db.delete_promotion(int(args.promo_id)):
+        raise ValueError(f"沒有優惠 #{args.promo_id}")
+    print(f"優惠 #{args.promo_id} 已刪除")
 
 
 def _staff_prefix() -> str:
@@ -863,6 +968,17 @@ def _main() -> int:
     p_tx.add_argument("--member", help="只列這個會員代碼")
     p_tx.add_argument("--limit", type=int, default=20)
 
+    sub.add_parser("promo-list", help="列出優惠活動")
+    p_pa = sub.add_parser("promo-add", help="新增優惠（滿額 threshold／組合 bundle／多件 multibuy／活動 ad）")
+    p_pa.add_argument("--kind", required=True, choices=["threshold", "bundle", "multibuy", "ad"])
+    p_pa.add_argument("--title", required=True)
+    for opt in ("--body", "--tag", "--start", "--end", "--min-total", "--off", "--items", "--barcode", "--qty", "--price"):
+        p_pa.add_argument(opt, default=None)
+    p_pi = sub.add_parser("promo-import", help="從 CSV 批次新增優惠")
+    p_pi.add_argument("csv_path")
+    for name, h in (("promo-on", "啟用優惠"), ("promo-off", "停用優惠"), ("promo-delete", "刪除優惠")):
+        sub.add_parser(name, help=h).add_argument("promo_id")
+
     args = parser.parse_args()
     db = DBManager(args.db)
     # seed=False：只建表，不要灌測試資料。這支是「建立正式商品目錄」的後台，
@@ -885,12 +1001,17 @@ def _main() -> int:
         "meta": cmd_meta,
         "staff-list": cmd_staff_list, "staff-add": cmd_staff_add, "staff-delete": cmd_staff_delete,
         "assist-list": cmd_assist_list, "assist-resolve": cmd_assist_resolve, "tx-list": cmd_tx_list,
+        "promo-list": cmd_promo_list, "promo-add": cmd_promo_add, "promo-import": cmd_promo_import,
+        "promo-on": cmd_promo_onoff, "promo-off": cmd_promo_onoff, "promo-delete": cmd_promo_delete,
     }
     try:
         if args.command is None:
             _run_menu(db, gauge)
         else:
             handlers[args.command](db, args, gauge)
+    except ValueError as exc:
+        print(f"\n[錯誤] {exc}\n")
+        return 1
     except WeightGaugeUnavailable as exc:
         # 秤連不上是「這次操作做不成」，不是程式壞掉——印乾淨的原因就好，
         # 不要吐一整串 traceback 讓人以為是 bug。

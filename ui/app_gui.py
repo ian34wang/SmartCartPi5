@@ -305,7 +305,7 @@ def _main() -> int:
     window_holder: dict = {"window": None}
     bridge = Bridge(db=db, sm=sm, window_holder=window_holder,
                     gate_side=(None if gate_monitor is None else lambda: gate_monitor.snapshot()["dominant"]),
-                    store=full_cfg.get("store"), vision=vision_cfg)
+                    store=full_cfg.get("store"), vision=vision_cfg, ai=full_cfg.get("ai"))
     if direct:
         bridge.start_direct()
     # 里程計（光流 + IMU，參數是 tools/calibrate_optical_flow.py 在長廊校正寫回的）→ 找貨頁的推車位置

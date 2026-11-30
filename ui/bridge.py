@@ -69,7 +69,9 @@ from core.shopping.state_machine import (
     WeightSampleReceived,
 )
 from core.gate.detector import GATE_CROSSING_ENTERING
+from ai.agent import DEFAULT_FALLBACK_MODELS, DEFAULT_MODEL, AgentError, ShoppingAgent
 from core.shopping import health_passport
+from core.shopping import promotions as promo_engine
 from core.shopping.shopping_list import ShoppingList
 from core.store import layout as store_layout
 from core.store import navigation
@@ -100,7 +102,6 @@ _ASSIST_REASONS = {
 _REZERO_REASON = "秤重異常：申請重新校準歸零（需店員刷工作證確認）"
 _VOID_UNSCANNED_REASON = "秤重異常：拿取／放入後沒掃碼，申請放棄（需店員刷工作證確認）"
 _BUDGET_WARN_RATIO = 0.8
-_PROMO_MAX = 6
 # 推車不在管制區裡時，地圖上不顯示推車位置（對齊作廢）
 _OUT_OF_ZONE_STATES = (STATE_UNAUTHENTICATED, STATE_LOGGED_IN_OUTSIDE_ZONE, STATE_SESSION_CLOSED)
 _RECENT_TX_LIMIT = 5
@@ -139,8 +140,16 @@ class Bridge:
     """前端操作與硬體事件的入口。前端看得到的只有 JsApi 轉過來的那幾個方法。"""
 
     def __init__(self, db: DBManager, sm: CartStateMachine, window_holder: dict, gate_side=None,
-                 store: Optional[dict] = None, vision: Optional[dict] = None):
+                 store: Optional[dict] = None, vision: Optional[dict] = None, ai: Optional[dict] = None):
         self.db = db
+        # AI 購物助理（ai/agent.py）：第一次發問才建立（沒設 key 也能開 app，問了才報錯）
+        self._ai_cfg = dict(ai or {})
+        self._ai_agent: Optional[ShoppingAgent] = None
+        self._ai_messages: list = []            # [{"role": "user"/"ai", "text": ..., "products": [...]}]
+        self._ai_busy = False
+        self._ai_error: Optional[str] = None
+        self._ai_touched: list = []             # 這一輪 AI 加進清單／導航過的條碼（回答下面附商品按鈕）
+        self._ai_seq = 0                        # 換顧客就 +1：舊的回答回來時丟掉
         self.sm = sm
         self._window_holder = window_holder
         # 回傳門口判定目前確認的一側："a" 門內 / "b" 門外 / None 還沒確認。登入當下推車已經在
@@ -254,10 +263,14 @@ class Bridge:
         self._reset_shopping()
 
     def _reset_shopping(self) -> None:
-        """新的一次購物：清單、導航目標、對帳快照都從頭開始。"""
+        """新的一次購物：清單、導航目標、對帳快照、AI 對話都從頭開始。"""
         self._shopping_list.clear()
         self._cart_seen = {}
         self._nav_target = None
+        self._ai_messages, self._ai_busy, self._ai_error, self._ai_touched = [], False, None, []
+        self._ai_seq += 1
+        if self._ai_agent is not None:
+            self._ai_agent.reset()
 
     def _cart_qty(self) -> dict:
         return {it.barcode: it.quantity for it in self.sm.cart.list_items()}
@@ -321,6 +334,7 @@ class Bridge:
         if s.state != STATE_WEIGHT_MISMATCH_ERROR:
             self._staff_pending = None
         notice, self._notice = self._notice, None
+        promo = self._promo_eval()
         return {
             "screen": screen,
             "last_error": self._last_error,
@@ -338,9 +352,13 @@ class Bridge:
                 for it in items
             ],
             "cart_count": self.sm.cart.item_count(),
-            "cart_total": self.sm.cart.total_price(),
+            # 金額：原價合計 ≥ 小計（套用單品打折）≥ 應付（再扣優惠規則：組合、多件、滿額）
             "cart_list_total": self.sm.cart.list_total(),
-            "budget_remaining": None if self._budget is None else self._budget - self.sm.cart.total_price(),
+            "cart_subtotal": promo.subtotal,
+            "cart_discounts": [{"title": a.promo.title, "kind_name": promo_engine.KIND_NAMES[a.promo.kind],
+                                "saved": a.saved, "times": a.times} for a in promo.applied],
+            "cart_total": promo.total,
+            "budget_remaining": None if self._budget is None else self._budget - promo.total,
             "pending_item": self._pending_payload(s),
             "shopping_list": self._list_payload(),
             "nav": self._nav_payload(),
@@ -397,7 +415,8 @@ class Bridge:
         if p is None:
             return {"barcode": s.pending_item_barcode, "name": s.pending_item_barcode}
         sign = 1 if s.pending_item_mode != "remove" else -1
-        after = self.sm.cart.total_price() + sign * p.effective_price
+        delta = {p.barcode: sign}
+        after = self._promo_eval(delta=delta, extra_prices={p.barcode: p.effective_price}).total
         return {
             "barcode": p.barcode, "name": p.name, "price": p.effective_price, "list_price": p.unit_price,
             "total_after": after,
@@ -676,61 +695,246 @@ class Bridge:
         self._last_error = None
         return self._state_payload()
 
-    def _promotions_payload(self) -> list:
-        """優惠頁的卡片，全部從資料庫算出來：
-            特價  有設 discount_pct 的商品（已在購物車的標「已套用」）
-            搭配  購物車裡的商品設定的 pairs_with，還沒拿的
-            推薦  跟偏好沒有衝突、而且買得起（不超過剩餘預算）的商品，還沒拿的、有貨架位置的
-        健康護照衝突的商品不會出現在搭配與推薦裡。
+    # ------------------------------------------------------------------
+    # AI 購物助理（Agent）：工具 + 背景執行緒
+    # ------------------------------------------------------------------
+    _AI_QUICK = ["用購物車裡的東西做一道菜", "檢查我的購物內容", "有什麼划算的優惠？"]
+
+    def _ai_payload(self) -> dict:
+        return {"messages": self._ai_messages, "busy": self._ai_busy, "error": self._ai_error,
+                "quick": self._AI_QUICK, "model": self._ai_cfg.get("model", "")}
+
+    def _ai_tools(self) -> list:
+        """給模型用的工具（SDK 讀函式名稱、型別註記、docstring）。在 AI 執行緒裡跑，自己拿鎖。"""
+        bridge = self
+
+        def search_products(query: str) -> dict:
+            """搜尋店裡的商品。query 是關鍵字（商品名稱、成分標籤都可以，空白分開多個）；空字串列出全部。
+            回傳最多 12 項：條碼 barcode、名稱 name、售價 price、原價 list_price、貨架位置 shelf、
+            健康護照警告 health_warning（跟顧客的過敏／飲食／宗教設定衝突時才有）、在購物車幾件 cart_qty。"""
+            r = bridge.search_products(query, "")
+            return {"total": r["total"], "items": [
+                {"barcode": x["barcode"], "name": x["name"], "price": x["price"], "list_price": x["list_price"],
+                 "shelf": x["shelf_text"] or "沒有貨架位置", "health_warning": x["health"], "cart_qty": x["cart_qty"]}
+                for x in r["results"][:12]]}
+
+        def get_shopping_status() -> dict:
+            """看顧客目前的購物狀態：購物車內容與應付金額、套用了哪些優惠、購物清單（還差幾件）、
+            預算與剩餘、健康設定（過敏原、飲食、宗教），以及差一點就能用的優惠。"""
+            with bridge._lock:
+                res = bridge._promo_eval()
+                items = [{"name": it.name, "quantity": it.quantity, "subtotal": it.subtotal}
+                         for it in bridge.sm.cart.list_items()]
+                lst = [{"barcode": e.barcode, "name": bridge._product_name(e.barcode), "wanted": e.wanted,
+                        "remaining": e.remaining} for e in bridge._shopping_list.entries()]
+                return {
+                    "cart": items, "payable": res.total, "discounts": [
+                        {"title": a.promo.title, "saved": a.saved} for a in res.applied],
+                    "shopping_list": lst,
+                    "budget": bridge._budget,
+                    "budget_remaining": None if bridge._budget is None else round(bridge._budget - res.total, 2),
+                    "health_settings": {"allergens": list(bridge._wizard_allergens), "diet": bridge._wizard_diet,
+                                        "religion": list(bridge._wizard_religion)},
+                    "almost_promotions": [{"title": n.promo.title, "saved": n.saved, "extra_cost": n.extra_cost,
+                                           "missing_barcodes": list(n.missing)} for n in res.near],
+                }
+
+        def get_promotions() -> list:
+            """店裡進行中的優惠活動：標題、種類（滿額折扣／組合優惠／單品多件／活動）、規則說明、相關商品條碼。"""
+            names = {p.barcode: p.name for p in bridge.db.list_products()}
+            return [{"title": p.title, "kind": promo_engine.KIND_NAMES[p.kind],
+                     "rule": promo_engine.describe(p, names), "barcodes": p.items()}
+                    for p in bridge._live_promotions()]
+
+        def add_to_shopping_list(barcode: str, quantity: int) -> dict:
+            """把商品加進顧客的購物清單（不是購物車）。barcode 用 search_products 查到的條碼，quantity 是件數（≥ 1）。
+            只有顧客要你準備、加入或同意時才用。"""
+            p = bridge.list_add(barcode, quantity)
+            with bridge._lock:
+                if p.get("last_error"):
+                    return {"ok": False, "error": p["last_error"]}
+                bridge._ai_touched.append(barcode)
+                e = bridge._shopping_list.get(barcode)
+                return {"ok": True, "name": bridge._product_name(barcode), "remaining_in_list": e.remaining if e else 0}
+
+        def start_navigation(barcode: str) -> dict:
+            """在購物車螢幕的地圖上開始導航到這項商品的貨架（顧客要去拿某樣商品時用）。"""
+            p = bridge.set_nav_target(barcode)
+            with bridge._lock:
+                if p.get("last_error"):
+                    return {"ok": False, "error": p["last_error"]}
+                bridge._ai_touched.append(barcode)
+                bridge._notice = f"AI 已開始導航到「{bridge._product_name(barcode)}」，到「導航」頁看路線"
+                return {"ok": True, "name": bridge._product_name(barcode)}
+
+        return [search_products, get_shopping_status, get_promotions, add_to_shopping_list, start_navigation]
+
+    def ai_ask(self, text: str) -> dict:
+        """AI 助理頁送出問題：先把問題放進對話、顯示「思考中」，背景執行緒問完再推送畫面。"""
+        text = str(text or "").strip()
+        with self._lock:
+            if not text:
+                return self._fail("先輸入要問的問題")
+            if self._ai_busy:
+                return self._fail("AI 還在回答上一個問題")
+            self._ai_messages.append({"role": "user", "text": text, "products": []})
+            self._ai_busy, self._ai_error, self._ai_touched = True, None, []
+            seq = self._ai_seq
+            if self._ai_agent is None:
+                self._ai_agent = ShoppingAgent(
+                    self._ai_tools(), model=self._ai_cfg.get("model") or DEFAULT_MODEL,
+                    max_tool_calls=int(self._ai_cfg.get("max_tool_calls", 8)),
+                    fallback_models=self._ai_cfg.get("fallback_models", DEFAULT_FALLBACK_MODELS),
+                    mutating=("add_to_shopping_list", "start_navigation"))
+            agent = self._ai_agent
+            payload = self._state_payload()
+        threading.Thread(target=self._ai_run, args=(agent, text, seq), name="AiAgent", daemon=True).start()
+        return payload
+
+    def _ai_run(self, agent, text: str, seq: int) -> None:
+        try:
+            answer, err = agent.ask(text), None
+        except AgentError as exc:
+            answer, err = None, str(exc)
+            logger.warning("AI 助理：%s", exc)
+        with self._lock:
+            if seq != self._ai_seq:
+                return                                   # 這段時間換了顧客，舊回答丟掉
+            self._ai_busy = False
+            if err:
+                self._ai_error = err
+            else:
+                self._ai_messages.append({"role": "ai", "text": answer, "products": self._ai_products(answer)})
+        self._push_state()
+
+    def _ai_products(self, answer: str) -> list:
+        """回答下面附的商品按鈕：AI 加過清單／導航過的，加上回答裡提到名稱的（最多 5 項）。"""
+        try:
+            products = self.db.list_products()
+        except sqlite3.Error:
+            return []
+        by_bc = {p.barcode: p for p in products}
+        picked = list(dict.fromkeys(bc for bc in self._ai_touched if bc in by_bc))
+        for p in sorted(products, key=lambda p: -len(p.name)):
+            if p.name and p.name in answer and p.barcode not in picked:
+                picked.append(p.barcode)
+        return [self._promo_ref(by_bc[bc]) for bc in picked[:5]]
+
+    def ai_clear(self) -> dict:
+        with self._lock:
+            self._ai_messages, self._ai_error, self._ai_touched = [], None, []
+            self._ai_seq += 1
+            self._ai_busy = False
+            if self._ai_agent is not None:
+                self._ai_agent.reset()
+            return self._state_payload()
+
+    def _live_promotions(self) -> list:
+        try:
+            return [p for p in self.db.list_promotions(include_inactive=False) if p.is_live(time.time())]
+        except (sqlite3.Error, ValueError, KeyError):
+            logger.exception("讀優惠活動失敗")
+            return []
+
+    def _promo_eval(self, delta: Optional[dict] = None, extra_prices: Optional[dict] = None):
+        """購物車套用優惠規則（core/shopping/promotions.evaluate）。delta：試算「再加／減幾件」（比對中商品）。
+        購物車裡的單價用放進車那一刻鎖定的價格；差一點會提到但不在車裡的商品，查資料庫的特價。"""
+        cart = self._cart_qty()
+        prices = {it.barcode: it.unit_price for it in self.sm.cart.list_items()}
+        for bc, price in (extra_prices or {}).items():
+            prices.setdefault(bc, price)              # 車裡已有的用鎖定價
+        for bc, d in (delta or {}).items():
+            cart[bc] = max(0, cart.get(bc, 0) + d)
+        promos = self._live_promotions()
+        for bc in {b for p in promos for b in p.items()} - set(prices):
+            try:
+                q = self.db.get_product(bc)
+            except sqlite3.Error:
+                q = None
+            if q is not None:
+                prices[bc] = q.effective_price
+        planned = {e.barcode: e.remaining for e in self._shopping_list.entries() if e.remaining > 0}
+        return promo_engine.evaluate(cart, prices, promos, time.time(), planned=planned)
+
+    def _promo_ref(self, p) -> dict:
+        """優惠卡片上的一項商品：名稱、價格、位置，前端畫「導航」「＋清單」。"""
+        where = self._where(p)
+        return {"barcode": p.barcode, "name": p.name, "price": p.effective_price, "shelf_text": where,
+                "can_nav": bool(where), "health": summary_or_empty(self._health(p))}
+
+    @staticmethod
+    def _period_text(p) -> str:
+        def d(t):
+            lt = time.localtime(t)
+            return f"{lt.tm_mon}/{lt.tm_mday}"
+        if p.start_at and p.end_at:
+            return f"{d(p.start_at)} – {d(p.end_at)}"
+        if p.end_at:
+            return f"到 {d(p.end_at)}"
+        if p.start_at and p.start_at > time.time():
+            return f"{d(p.start_at)} 起"
+        return "即日起"
+
+    def _promotions_payload(self) -> dict:
+        """優惠頁：[ 個人推薦 ][ AI 助理 ][ 促銷活動 ]。
+
+        個人推薦  本次已省（原價合計 − 應付）、已套用（單品特價＋優惠規則）、差一點就能用（core/shopping/promotions）
+        AI 助理   對話紀錄與狀態（ai/agent.py）
+        促銷活動  進行中的所有優惠活動（活動廣告在前，規則類自動寫說明）
         """
         try:
             products = {p.barcode: p for p in self.db.list_products()}
         except sqlite3.Error:
             logger.exception("讀商品資料失敗")
-            return []
+            return {"personal": None, "ai": self._ai_payload(), "events": []}
+        names = {bc: p.name for bc, p in products.items()}
         cart = self.sm.cart
-        remaining = None if self._budget is None else self._budget - cart.total_price()
-        cards, seen = [], set()
-        for p in products.values():
-            if p.discount_pct > 0:
-                saved = p.unit_price - p.effective_price
-                applied = cart.has_item(p.barcode)
-                cards.append({
-                    "kind": "discount", "barcode": p.barcode,
-                    "title": f"特價 {p.name}" + ("　已套用！" if applied else ""),
-                    "body": f"原價 ${p.unit_price:.0f} → ${p.effective_price:.0f}（{100 - p.discount_pct:g} 折，"
-                            f"每件省 ${saved:.0f}）" + (f"；位置 {self._where(p)}" if self._where(p) else ""),
-                    "health": summary_or_empty(self._health(p)),
-                    "can_nav": bool(self._where(p)) and not applied,
-                })
-                seen.add(p.barcode)
-        for it in cart.list_items():
-            src = products.get(it.barcode)
-            for bc in (src.pairs_with if src else []):
-                q = products.get(bc)
-                if q is None or cart.has_item(bc) or bc in seen or self._health(q):
-                    continue
-                cards.append({"kind": "pair", "barcode": bc, "title": f"搭配推薦：{q.name}",
-                              "body": f"購物車裡有「{it.name}」，要不要搭配「{q.name}」（${q.effective_price:.0f}）？"
-                                      + (f"位置 {self._where(q)}" if self._where(q) else ""),
-                              "health": "", "can_nav": bool(self._where(q))})
-                seen.add(bc)
-        picks = [p for p in products.values()
-                 if p.barcode not in seen and not cart.has_item(p.barcode) and self._where(p) and not self._health(p)
-                 and (remaining is None or p.effective_price <= remaining)]
-        picks.sort(key=lambda p: (-p.discount_pct, p.effective_price))
-        for p in picks[:max(0, _PROMO_MAX - len(cards))]:
-            why = "符合你的健康設定" + ("、在剩餘預算內" if remaining is not None else "")
-            cards.append({"kind": "pick", "barcode": p.barcode, "title": f"適合你：{p.name}",
-                          "body": f"${p.effective_price:.0f}，{why}；位置 {self._where(p)}", "health": "", "can_nav": True})
-        return cards[:_PROMO_MAX]
+        res = self._promo_eval()
+        single = round(cart.list_total() - res.subtotal, 2)
+        applied = []
+        if single > 0.005:
+            n = sum(it.quantity for it in cart.list_items() if it.list_price > it.unit_price + 0.005)
+            applied.append({"kind": "discount", "kind_name": "單品特價", "title": f"特價商品 {n} 件",
+                            "detail": "放進購物車時已套用特價", "saved": single, "products": []})
+        for a in res.applied:
+            applied.append({"kind": a.promo.kind, "kind_name": promo_engine.KIND_NAMES[a.promo.kind],
+                            "title": a.promo.title + (f" ×{a.times}" if a.times > 1 else ""),
+                            "detail": promo_engine.describe(a.promo, names), "saved": a.saved, "products": []})
+        near = []
+        for n in res.near:
+            refs, detail = [], ""
+            if n.promo.kind == "threshold":
+                detail = f"再買 ${n.gap:.0f} 就能用" + ("（購物清單拿齊就夠）" if n.planned else "")
+                planned = [products[e.barcode] for e in self._shopping_list.entries()
+                           if e.remaining > 0 and e.barcode in products]
+                picks = planned or sorted(
+                    (p for p in products.values() if not cart.has_item(p.barcode) and self._where(p)
+                     and not self._health(p) and p.effective_price >= n.gap),
+                    key=lambda p: p.effective_price)
+                refs = [self._promo_ref(p) for p in picks[:3]]
+            else:
+                miss = "、".join(names.get(bc, bc) + (f"×{q}" if q > 1 else "") for bc, q in n.missing.items())
+                detail = f"還差 {miss}" + ("（都在購物清單上）" if n.planned else "")
+                refs = [self._promo_ref(products[bc]) for bc in n.missing if bc in products]
+            near.append({"kind": n.promo.kind, "kind_name": promo_engine.KIND_NAMES[n.promo.kind],
+                         "title": n.promo.title, "detail": detail + f"；{promo_engine.describe(n.promo, names)}",
+                         "saved": n.saved, "progress": round(n.progress, 3), "products": refs})
+        events = []
+        live = sorted(self._live_promotions(), key=lambda p: (p.kind != "ad", p.id or 0))
+        for p in live:
+            refs = [self._promo_ref(products[bc]) for bc in p.items() if bc in products]
+            events.append({"tag": p.tag or promo_engine.KIND_NAMES[p.kind], "title": p.title,
+                           "period": self._period_text(p),
+                           "body": p.body or promo_engine.describe(p, names), "products": refs})
+        return {"personal": {"saved": round(cart.list_total() - res.total, 2), "applied": applied, "near": near},
+                "ai": self._ai_payload(), "events": events}
 
     def _check_budget(self) -> None:
         """錢包管家：總額往上跨過 80%、100% 各提醒一次（降回去再上來會再提醒）。"""
         if not self._budget:
             self._budget_level = 0
             return
-        total = self.sm.cart.total_price()
+        total = self._promo_eval().total
         level = 2 if total > self._budget else 1 if total >= _BUDGET_WARN_RATIO * self._budget else 0
         if level > self._budget_level:
             if level == 2:
@@ -1058,12 +1262,15 @@ class Bridge:
 
     def _record_transaction(self, method: str) -> None:
         s = self.sm.get_session()
+        promo = self._promo_eval()
         items = self.sm.cart.list_items()
         tx = Transaction(
             member_id=s.member_id or "", is_guest=self._is_guest(),
             session_started_at=s.session_started_at, zone_entered_at=s.zone_entered_at,
             paid_at=s.payment_confirmed_at or time.time(),
-            total=self.sm.cart.total_price(), item_count=self.sm.cart.item_count(),
+            total=promo.total, item_count=self.sm.cart.item_count(),
+            discount=promo.discount,
+            discounts=[{"title": a.promo.title, "kind": a.promo.kind, "saved": a.saved} for a in promo.applied],
             payment_method=(method or "").strip() or None, budget=self._budget,
             items=[TransactionItem(barcode=it.barcode, name=it.name, unit_price=it.unit_price,
                                    quantity=it.quantity, subtotal=it.subtotal) for it in items],
@@ -1432,4 +1639,6 @@ class JsApi:
     def list_remove(self, barcode): return self._bridge.list_remove(barcode)
     def list_clear_done(self): return self._bridge.list_clear_done()
     def end_direct_session(self): return self._bridge.end_direct_session()
+    def ai_ask(self, text): return self._bridge.ai_ask(text)
+    def ai_clear(self): return self._bridge.ai_clear()
     def quit(self): self._bridge.quit()
