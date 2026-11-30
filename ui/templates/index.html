@@ -19,6 +19,8 @@
 
   /* 全域工具列：退出 / 開發測試面板開關，疊在所有畫面最上層 */
   #app-toolbar { position:absolute; top:0; right:0; z-index:100000; display:flex; gap:6px; padding:6px; }
+  .screen .sysbar { padding-right:112px !important; }   /* 右上角的 DEV／✕ 不要蓋到時間 */
+  .sys-right { white-space:nowrap; font-variant-numeric:tabular-nums; }
   #app-toolbar button {
     min-width:34px; height:34px; border-radius:17px; border:2px solid rgba(26,26,26,0.4);
     background:rgba(253,252,249,0.6); font-size:14px; font-family:sans-serif; line-height:1;
@@ -644,11 +646,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row">
-    <span>10:25 AM</span>
-    <svg width="26" height="14" viewBox="0 0 30 16"><rect x="1" y="1" width="25" height="14" rx="3" fill="none" stroke="#555" stroke-width="2"/><rect x="27" y="5" width="2.5" height="6" rx="1" fill="#555"/><rect x="3.5" y="3.5" width="20" height="9" fill="#555"/></svg>
-    <span>100%</span>
-  </div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="center-stage">
@@ -668,11 +666,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row">
-    <span>10:25 AM</span>
-    <svg width="26" height="14" viewBox="0 0 30 16"><rect x="1" y="1" width="25" height="14" rx="3" fill="none" stroke="#555" stroke-width="2"/><rect x="27" y="5" width="2.5" height="6" rx="1" fill="#555"/><rect x="3.5" y="3.5" width="20" height="9" fill="#555"/></svg>
-    <span>100%</span>
-  </div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 <div class="titlebar">會員登入</div>
 
@@ -700,7 +694,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 100%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 <div class="titlebar">載入會員資料
 </div>
@@ -729,7 +723,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 100%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="wizard-head">
@@ -774,7 +768,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 100%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="wizard-head">
@@ -814,7 +808,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 100%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="wizard-head">
@@ -860,7 +854,7 @@
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 100%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="wizard-head">
@@ -893,7 +887,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="statusbar">
@@ -946,7 +940,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 <div class="searchbar">
   <div class="search-input"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#777" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg><input id="f-search-q" type="text" inputmode="none" placeholder="商品名稱、條碼、成分" autocomplete="off"></div>
@@ -971,7 +965,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="searchbar">
@@ -1004,7 +998,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="statusbar">
@@ -1030,7 +1024,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="statusbar">
@@ -1088,7 +1082,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 <div class="titlebar">
   <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 21h20L12 3z"/><line x1="12" y1="9" x2="12" y2="14"/><circle cx="12" cy="17.5" r="1" fill="#1a1a1a" stroke="none"/></svg>
@@ -1127,7 +1121,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"><path d="M2 8.5c5.5-5 14.5-5 20 0"/><path d="M5.5 12.5c3.6-3.2 9.4-3.2 13 0"/><path d="M9 16.5c1.9-1.6 4.1-1.6 6 0"/><circle cx="12" cy="20" r="1.2" fill="#555"/></svg>
     <span>Wi-Fi 連線正常</span>
   </div>
-  <div class="row"><span>10:25 AM</span><span>🔋 90%</span></div>
+  <div class="row sys-right"><span class="sys-clock"></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg><span class="sys-power">已上電</span></div>
 </div>
 
 <div class="statusbar">
@@ -1237,6 +1231,23 @@
   var lastState = null;
   var toastTimer = null;
 
+  // 狀態列時鐘：讀系統時間（系統連網自動對時），24 小時制，例：2026年12月1日(二) 01:12
+  var WEEKDAY = "日一二三四五六";
+  function clockText(d) {
+    function p2(n) { return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日(" + WEEKDAY.charAt(d.getDay()) + ") " +
+      p2(d.getHours()) + ":" + p2(d.getMinutes());
+  }
+  var clockLast = "";
+  function tickClock() {
+    var t = clockText(new Date());
+    if (t === clockLast) return;
+    clockLast = t;
+    var els = document.getElementsByClassName("sys-clock");
+    for (var i = 0; i < els.length; i++) els[i].textContent = t;
+  }
+  tickClock();
+  setInterval(tickClock, 1000);
   function esc(s) {
     return (s == null ? "" : String(s)).replace(/[&<>"]/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
@@ -2166,7 +2177,7 @@
   setTimeout(boot, 500); // 保險：萬一 pywebviewready 事件沒發生也能啟動
 
   window.APP = {
-    callApi: callApi, showTab: showTab, toast: toast, toggleDevPanel: toggleDevPanel,
+    callApi: callApi, showTab: showTab, clockText: clockText, toast: toast, toggleDevPanel: toggleDevPanel,
     wizardToggle: wizardToggle, wizardSetDiet: wizardSetDiet,
     budgetPick: budgetPick, confirmBudget: confirmBudget, selectPay: selectPay,
     confirmPayment: confirmPayment, profileCustomBudget: profileCustomBudget, navTo: navTo, cancelNav: cancelNav,

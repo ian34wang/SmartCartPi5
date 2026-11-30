@@ -562,6 +562,27 @@ def standard_bottomnav(body):
     return replace_balanced_div(body, '<div class="bottomnav">', BOTTOMNAV)
 
 
+# 2026-12-01：每頁設計稿右上角原本寫死「10:25 AM」「🔋 100%／90%」（各頁還不一樣）。
+# 時間改成前端每秒讀系統時鐘（Pi OS 的 systemd-timesyncd 連網自動對時），格式 2026年12月1日(二) 01:12；
+# 推車接電源、沒有電池，電量改成「已上電」。emoji 在 Pi 上會變豆腐方框，插頭用 SVG。
+SYSBAR_RIGHT = (
+    '<div class="row sys-right"><span class="sys-clock"></span>'
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round"><path d="M9 3v5"/><path d="M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg>'
+    '<span class="sys-power">已上電</span></div>')
+
+
+def standard_sysbar(body):
+    """把狀態列右半邊（時間、電量）換成共用的 SYSBAR_RIGHT；左半邊（Wi-Fi）保留設計稿。"""
+    if '<div class="sysbar">' not in body:
+        return body
+    bar = take_balanced_div(body, '<div class="sysbar">')
+    inner = bar[len('<div class="sysbar">'):]
+    left = take_balanced_div(inner, '<div class="row')
+    new_bar = '<div class="sysbar">\n  ' + left + '\n  ' + SYSBAR_RIGHT + '\n</div>'
+    return body.replace(bar, new_bar, 1)
+
+
 def take_balanced_div(html, start_marker):
     start = html.find(start_marker)
     if start == -1:
@@ -613,7 +634,7 @@ def main():
     all_html = []
     for fname, sid in SCREENS:
         style, body = extract(fname)
-        body = standard_bottomnav(PATCHERS[sid](body))
+        body = standard_sysbar(standard_bottomnav(PATCHERS[sid](body)))
         all_css.append(scope_css(style, sid))
         all_html.append(f'<div class="screen" id="screen-{sid}">\n{body}\n</div>')
 
@@ -647,6 +668,8 @@ TEMPLATE = r"""<!doctype html>
 
   /* 全域工具列：退出 / 開發測試面板開關，疊在所有畫面最上層 */
   #app-toolbar { position:absolute; top:0; right:0; z-index:100000; display:flex; gap:6px; padding:6px; }
+  .screen .sysbar { padding-right:112px !important; }   /* 右上角的 DEV／✕ 不要蓋到時間 */
+  .sys-right { white-space:nowrap; font-variant-numeric:tabular-nums; }
   #app-toolbar button {
     min-width:34px; height:34px; border-radius:17px; border:2px solid rgba(26,26,26,0.4);
     background:rgba(253,252,249,0.6); font-size:14px; font-family:sans-serif; line-height:1;
@@ -915,6 +938,23 @@ TEMPLATE = r"""<!doctype html>
   var lastState = null;
   var toastTimer = null;
 
+  // 狀態列時鐘：讀系統時間（系統連網自動對時），24 小時制，例：2026年12月1日(二) 01:12
+  var WEEKDAY = "日一二三四五六";
+  function clockText(d) {
+    function p2(n) { return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日(" + WEEKDAY.charAt(d.getDay()) + ") " +
+      p2(d.getHours()) + ":" + p2(d.getMinutes());
+  }
+  var clockLast = "";
+  function tickClock() {
+    var t = clockText(new Date());
+    if (t === clockLast) return;
+    clockLast = t;
+    var els = document.getElementsByClassName("sys-clock");
+    for (var i = 0; i < els.length; i++) els[i].textContent = t;
+  }
+  tickClock();
+  setInterval(tickClock, 1000);
   function esc(s) {
     return (s == null ? "" : String(s)).replace(/[&<>"]/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
@@ -1844,7 +1884,7 @@ TEMPLATE = r"""<!doctype html>
   setTimeout(boot, 500); // 保險：萬一 pywebviewready 事件沒發生也能啟動
 
   window.APP = {
-    callApi: callApi, showTab: showTab, toast: toast, toggleDevPanel: toggleDevPanel,
+    callApi: callApi, showTab: showTab, clockText: clockText, toast: toast, toggleDevPanel: toggleDevPanel,
     wizardToggle: wizardToggle, wizardSetDiet: wizardSetDiet,
     budgetPick: budgetPick, confirmBudget: confirmBudget, selectPay: selectPay,
     confirmPayment: confirmPayment, profileCustomBudget: profileCustomBudget, navTo: navTo, cancelNav: cancelNav,

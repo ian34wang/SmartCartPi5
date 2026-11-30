@@ -174,6 +174,11 @@ python3 -m database.db_manager --init
 
 # 5. AI 助理的金鑰（Google AI Studio 申請），寫進 ~/.bashrc
 echo 'export GEMINI_API_KEY=你的金鑰' >> ~/.bashrc
+
+# 6. 時間：畫面右上角直接顯示系統時間，系統連網後由 systemd-timesyncd（Pi OS 內建）自動對時
+sudo timedatectl set-timezone Asia/Taipei
+sudo timedatectl set-ntp true
+timedatectl                     # 要看到 System clock synchronized: yes、NTP service: active
 ```
 
 ### 每天開機
@@ -1337,7 +1342,7 @@ python3 tests/run_all.py
 | `test_calibrate_weight.py` | 秤重校正 | 30 |
 | `test_calibrate_optical_flow.py` | 光流校正、座標轉換 | 27 |
 | `test_odometry_track.py` | 行駛軌跡重播與誤差指標 | 22 |
-| `test_ui_layout.py` | 15 頁版面與前端互動（要 playwright，沒裝就略過） | 53 |
+| `test_ui_layout.py` | 15 頁版面與前端互動（要 playwright，沒裝就略過） | 54 |
 
 測試用的都是跟正式運作**同一個入口**（例如 `Bridge.on_hardware_barcode` / `on_weight_sample` / `on_gate_crossing`），不是另開一條測試旁路。
 `test_app_gui_bridge.py` 每次只餵一筆秤重讀數，所以把穩定窗關掉（其他參數照 `config.json`）；穩定窗由 `test_calibrate_weight.py` 用真實錄音重播驗證。
@@ -1384,6 +1389,7 @@ python3 tests/run_all.py
 | 11-30 | 商品分三層：搜尋（全庫，注音鍵盤＋第三方 JSZhuyin 選字）→ 購物清單 → 購物車，清單照先後順序跟購物車對帳；底部導覽改成搜尋、導航、購物、優惠、我的，清單併進購物頁；結帳改成購物頁右下角按鈕 + 確認視窗，結帳頁拿掉導覽列；導航從「導航」按鈕跳轉、導航頁顯示「正在導航到 ○○」與取消鈕；導航到達自動結束；`--nav-only` 改成 `--direct` 直接模式（全功能，只跳過登入與門口 BLE） |
 | 11-30 | 優惠重構：[ 個人推薦 ][ AI 助理 ][ 促銷活動 ]；規則引擎（滿額、組合、多件）結帳真的扣錢、交易記折扣；`product_admin promo-*`；AI 助理做成 Agent（Gemini 自動函式呼叫：搜商品、看購物狀態與優惠、加清單、導航） |
 | 12-01 | AI 回答用 Markdown 顯示（第三方 marked＋DOMPurify，離線；連結、圖片拿掉） |
+| 12-01 | AI Agent 搬到根目錄 `ai/`；優惠「差一點」只差 1 件也寫 ×1；狀態列右上角改成系統時鐘（24 小時制，`2026年12月1日(二) 01:12`，連網自動對時）＋「已上電」，各頁原本寫死的 10:25 AM／電量拿掉 |
 
 ### 11-23 專案整理
 

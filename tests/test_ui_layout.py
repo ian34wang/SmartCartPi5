@@ -182,6 +182,22 @@ async def main():
         else:
             print("  「我的」分頁可以切換  OK")
         await page.screenshot(path=str(OUT / "shot_profile.png"))
+        # 狀態列：每頁都有系統時鐘（24 小時制、年月日星期）與「已上電」；不被右上角 DEV／✕ 蓋住
+        clk = await page.evaluate("""() => {
+            const f = window.APP.clockText, cs = Array.from(document.querySelectorAll('.sys-clock'));
+            const bar = document.querySelector('.screen.active .sys-right').getBoundingClientRect();
+            const tb = document.getElementById('app-toolbar').getBoundingClientRect();
+            return [f(new Date(2026, 11, 1, 1, 2)), f(new Date(2026, 11, 6, 13, 5)), f(new Date(2027, 0, 3, 0, 0)),
+                    cs.length, document.querySelectorAll('.sysbar').length, new Set(cs.map(e => e.textContent)).size,
+                    /^\\d{4}年\\d{1,2}月\\d{1,2}日\\([日一二三四五六]\\) \\d{2}:\\d{2}$/.test(cs[0].textContent),
+                    Array.from(document.querySelectorAll('.sys-power')).every(e => e.textContent === '已上電'),
+                    document.body.innerHTML.includes('10:25 AM') || document.body.innerHTML.includes('🔋'),
+                    bar.right <= tb.left]; }""")
+        if (clk[:3] == ["2026年12月1日(二) 01:02", "2026年12月6日(日) 13:05", "2027年1月3日(日) 00:00"]
+                and clk[3] == clk[4] == 14 and clk[5] == 1 and clk[6] and clk[7] and not clk[8] and clk[9]):
+            print("  狀態列：14 頁（離場頁本來就只有「付款完成」）都是系統時鐘（2026年12月1日(二) 01:02，24 小時制）＋「已上電」，不被 DEV／✕ 蓋住  OK")
+        else:
+            failures.append(f"狀態列時鐘不對：{clk}")
         checks = [
             ("document.querySelector(\"#screen-profile .opt[data-value='1500']\").click()",
              ("set_session_budget", "1500"), "我的：預算選項"),
