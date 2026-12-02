@@ -877,9 +877,9 @@ sl.validate(lay)
 check(True, "實際場地平面圖通過檢查")
 check(sl.codes(lay) == ["L1", "L2", "L3", "L4", "L5", "R1", "R2", "R3", "R4", "R5", "WL1", "WL2", "WL3", "WB1", "WB2", "WB3", "WR1", "WR2", "WR3"],
       "兩座貨架各 5 個位置（含端架）＋ㄇ形 3 面靠牆各 3 個（只有朝店內那面）", sl.codes(lay))
-check(sl.describe(lay, "WL1") == "左牆・前段" and sl.slot_point(lay, "WB2") == (0.015, 4.645) and sl.describe(lay, "L5") == "左架・前端（端架）"
+check(sl.describe(lay, "WL1") == "左牆・前段" and sl.slot_point(lay, "WB2") == (0.015, 4.875) and sl.describe(lay, "L5") == "左架・前端（端架）"
       and sl.instruction(lay, "WR3").endswith("往右走到右牆 → 後段") and not sl.is_valid(lay, "WL5"),
-      "靠牆位置：代碼、停車點（牆面往內 0.25 + 0.3 m）、說明；靠牆的用自己的位置、不套共用的 1~5", (sl.slot_point(lay, "WB2"), sl.instruction(lay, "WR3")))
+      "靠牆位置：代碼、停車點（商品嵌在牆裡：牆面往內 0.02 + 0.3 m）、說明；靠牆的用自己的位置、不套共用的 1~5", (sl.slot_point(lay, "WB2"), sl.instruction(lay, "WR3")))
 check(all(sl.route(lay, c) for c in sl.codes(lay)), "19 個位置都規劃得出路線")
 check(sl.describe(lay, "l3") == "左架・左側・前段", "代碼 → 中文位置", sl.describe(lay, "l3"))
 check(sl.slot_point(lay, "L1") == (-1.43, 3.98) and sl.slot_point(lay, "R4") == (1.47, 3.37),

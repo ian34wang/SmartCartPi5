@@ -1144,7 +1144,11 @@ TEMPLATE = r"""<!doctype html>
       var wall = sh.kind === "wall", tall = (r[3] - r[2]) > 2 * (r[1] - r[0]);   // 靠牆的長條：淡色、直書
       out.push('<rect x="' + tl[0] + '" y="' + tl[1] + '" width="' + ((r[1] - r[0]) * MAP_S).toFixed(1) + '" height="' +
         ((r[3] - r[2]) * MAP_S).toFixed(1) + '" fill="' + (wall ? "#f3efe4" : "#e8e8e8") + '" stroke="#1a1a1a" stroke-width="' + (wall ? 1.5 : 2) + '"/>');
-      var mid = mapPt(b, (r[0] + r[1]) / 2, (r[2] + r[3]) / 2);
+      var mx = (r[0] + r[1]) / 2, my = (r[2] + r[3]) / 2;
+      if (wall) {           // 嵌牆的細線太窄放不下字：字往店內挪 0.15 m
+        if (tall) mx += (mx < 0 ? 0.15 : -0.15); else my += (my > (b.y0 + b.y1) / 2 ? -0.15 : 0.15);
+      }
+      var mid = mapPt(b, mx, my);
       out.push('<text x="' + mid[0] + '" y="' + mid[1] + '" font-size="' + (wall ? 16 : 20) + '" font-weight="700" text-anchor="middle" dominant-baseline="middle"' +
         (wall && tall ? ' style="writing-mode:vertical-rl"' : '') + '>' + esc(sh.name) + '</text>');
     });

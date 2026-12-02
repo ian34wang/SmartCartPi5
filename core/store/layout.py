@@ -32,7 +32,7 @@ slot_margin_m 的地方。預設每座貨架 4 個位置（兩座都是長邊朝
 靠牆的位置（2026-12-02 加）：左牆、後牆、右牆當成三座「靠牆貨架」（kind = "wall"），只有朝店內那一面能放，
 所以各自帶自己的 slots（貨架有 slots 就用自己的，沒有才用共用的 store.slots）：
     WL 左牆 1 前段 2 中段 3 後段   WB 後牆 1 左段 2 中間 3 右段   WR 右牆 1 前段 2 中段 3 後段
-牆邊東西的深度 WALL_DEPTH_M 是設計值，擺好量了再改（rect 的厚度）。
+商品當成嵌在牆裡，WALL_DEPTH_M 只有 2 cm（地圖上的細線）；停車點是牆面往內 0.02 + 0.3 m。
 
 長廊與定位點：
     長廊   鎖住移動方向：推車在長廊裡只能朝店內直走，所以航向就是平面圖的 +y、橫向位置就是長廊中線。
@@ -74,7 +74,7 @@ from typing import Dict, List, Optional, Tuple
 
 from core.angles import wrap_deg
 
-WALL_DEPTH_M = 0.25        # 靠牆擺東西的深度（m，設計值）
+WALL_DEPTH_M = 0.02        # 靠牆的商品當成嵌在牆裡（12-02）：不佔走道，只在地圖畫一條細線（0 會被當成格式錯誤）
 
 DEFAULT_LAYOUT: Dict = {
     "hall": [-2.06, 2.09, 2.45, 5.195],     # x0, x1, y0, y1（m）
