@@ -945,8 +945,18 @@ TEMPLATE = r"""<!doctype html>
     return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日(" + WEEKDAY.charAt(d.getDay()) + ") " +
       p2(d.getHours()) + ":" + p2(d.getMinutes());
   }
-  var clockLast = "";
+  var clockLast = "", exitDeadline = null;
+  // 離場倒數：後端只在狀態變化時推送，所以前端照 exit_deadline_ms 每秒自己算（2026-12-02 修：以前停在第一次的數字）
+  function exitText(ms) {
+    var left = Math.max(0, Math.floor((ms - Date.now()) / 1000));
+    return (left < 600 ? "0" : "") + Math.floor(left / 60) + ":" + (left % 60 < 10 ? "0" : "") + (left % 60);
+  }
+  function tickExit() {
+    var el = document.getElementById("f-exit-timer");
+    if (el && exitDeadline) el.textContent = exitText(exitDeadline);
+  }
   function tickClock() {
+    tickExit();
     var t = clockText(new Date());
     if (t === clockLast) return;
     clockLast = t;
@@ -1131,10 +1141,12 @@ TEMPLATE = r"""<!doctype html>
     out.push('<text x="' + cl[0] + '" y="' + cl[1] + '" font-size="18" text-anchor="middle" fill="#777">長廊</text>');
     st.shelves.forEach(function (sh) {
       var r = sh.rect, tl = mapPt(b, r[0], r[3]);
+      var wall = sh.kind === "wall", tall = (r[3] - r[2]) > 2 * (r[1] - r[0]);   // 靠牆的長條：淡色、直書
       out.push('<rect x="' + tl[0] + '" y="' + tl[1] + '" width="' + ((r[1] - r[0]) * MAP_S).toFixed(1) + '" height="' +
-        ((r[3] - r[2]) * MAP_S).toFixed(1) + '" fill="#e8e8e8" stroke="#1a1a1a" stroke-width="2"/>');
+        ((r[3] - r[2]) * MAP_S).toFixed(1) + '" fill="' + (wall ? "#f3efe4" : "#e8e8e8") + '" stroke="#1a1a1a" stroke-width="' + (wall ? 1.5 : 2) + '"/>');
       var mid = mapPt(b, (r[0] + r[1]) / 2, (r[2] + r[3]) / 2);
-      out.push('<text x="' + mid[0] + '" y="' + mid[1] + '" font-size="20" font-weight="700" text-anchor="middle" dominant-baseline="middle">' + esc(sh.name) + '</text>');
+      out.push('<text x="' + mid[0] + '" y="' + mid[1] + '" font-size="' + (wall ? 16 : 20) + '" font-weight="700" text-anchor="middle" dominant-baseline="middle"' +
+        (wall && tall ? ' style="writing-mode:vertical-rl"' : '') + '>' + esc(sh.name) + '</text>');
     });
     if (target && target.route && target.route.length > 1) {
       out.push('<polyline id="f-route" points="' + target.route.map(function (q) { return P(q[0], q[1]); }).join(" ") +
@@ -1803,7 +1815,8 @@ TEMPLATE = r"""<!doctype html>
     var exitAmount = document.getElementById("f-exit-amount");
     if (exitAmount) exitAmount.textContent = "應付金額 $" + payload.cart_total.toFixed(0) + " 已成功扣款";
     var exitTimer = document.getElementById("f-exit-timer");
-    if (exitTimer) exitTimer.textContent = payload.exit_countdown || "--:--";
+    exitDeadline = payload.exit_deadline_ms || null;
+    if (exitTimer) exitTimer.textContent = exitDeadline ? exitText(exitDeadline) : (payload.exit_countdown || "--:--");
 
     // 感測器狀態燈號：這一格原本是設計稿裡寫死的「✓ 感測器正常」，不管實際
     // 上有沒有秤重資料都長一樣——而「完全沒有秤重讀數」正是掃碼會被狀態機
@@ -1884,7 +1897,7 @@ TEMPLATE = r"""<!doctype html>
   setTimeout(boot, 500); // 保險：萬一 pywebviewready 事件沒發生也能啟動
 
   window.APP = {
-    callApi: callApi, showTab: showTab, clockText: clockText, toast: toast, toggleDevPanel: toggleDevPanel,
+    callApi: callApi, showTab: showTab, clockText: clockText, exitText: exitText, toast: toast, toggleDevPanel: toggleDevPanel,
     wizardToggle: wizardToggle, wizardSetDiet: wizardSetDiet,
     budgetPick: budgetPick, confirmBudget: confirmBudget, selectPay: selectPay,
     confirmPayment: confirmPayment, profileCustomBudget: profileCustomBudget, navTo: navTo, cancelNav: cancelNav,

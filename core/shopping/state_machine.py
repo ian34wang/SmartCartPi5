@@ -477,11 +477,19 @@ class CartStateMachine:
         #     的方向（比 unscanned_baseline_g 增加還是減少）決定，基準值也要
         #     用『變化前』那個 unscanned_baseline_g，不是掃碼當下的目前重量
         #     （目前重量已經是變化後的數字了）。
-        if s.state == STATE_AWAITING_ITEM_SCAN:
+        # 注意：unscanned_baseline_g／unscanned_change_started_at 要等條碼驗證過才清（最下面）。
+        # 2026-12-02 修：以前在這裡就先清掉，掃到查無資料的條碼直接 return，狀態留在
+        # AWAITING_ITEM_SCAN 卻沒有基準與計時 → 不會逾時、拿出來也不會自動解除，
+        # 下一次掃碼拿 None 比大小直接丟例外，之後每次掃碼都炸（現場「報錯後卡死」）。
+        awaiting_scan = s.state == STATE_AWAITING_ITEM_SCAN
+        if awaiting_scan and s.unscanned_baseline_g is None:
+            # 防禦：不該發生（舊版留下的狀態）。用目前重量當基準重新計時，至少不會卡死。
+            logger.error("STATE_AWAITING_ITEM_SCAN 卻沒有基準重量，用目前重量重新開始等待")
+            s.unscanned_baseline_g = s.current_weight_g
+            s.unscanned_change_started_at = event.timestamp
+        if awaiting_scan:
             baseline = s.unscanned_baseline_g
             mode = ITEM_SCAN_MODE_REMOVE if s.current_weight_g < baseline else ITEM_SCAN_MODE_ADD
-            s.unscanned_baseline_g = None
-            s.unscanned_change_started_at = None
         else:
             # 用穩定的基準（不是掃碼當下那一筆，那一筆可能剛好在晃）
             baseline = s.stable_weight_g if s.stable_weight_g is not None else s.current_weight_g
@@ -492,7 +500,8 @@ class CartStateMachine:
             if product is None:
                 self._alert(
                     SEVERITY_WARNING, ALERT_UNKNOWN_BARCODE,
-                    f"掃到的條碼 {event.barcode} 查無商品資料",
+                    f"掃到的條碼 {event.barcode} 查無商品資料"
+                    + ("：這個商品沒有建檔，請把它從推車拿出來（拿出來會自動解除）" if awaiting_scan else ""),
                     event.timestamp,
                 )
                 return
@@ -522,6 +531,9 @@ class CartStateMachine:
             tolerance = product.weight_tolerance_g
             next_state = STATE_AWAITING_WEIGHT_DECREASE
 
+        # 條碼驗證過了才清掉「掃碼前就變化」的基準與計時
+        s.unscanned_baseline_g = None
+        s.unscanned_change_started_at = None
         s.state = next_state
         s.pending_item_barcode = event.barcode
         s.pending_item_mode = mode

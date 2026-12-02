@@ -154,9 +154,15 @@ def load_store_layout() -> dict:
 
 
 def _shelf_help(lay: dict) -> str:
-    names = "、".join(f"{s['id']} {s['name']}" for s in lay["shelves"])
-    slots = "、".join(f"{k} {v['name']}" for k, v in lay["slots"].items())
-    return f"貨架代號 + 位置編號（{names}；{slots}），例如 {store_layout.codes(lay)[0]}"
+    shared = [s for s in lay["shelves"] if not s.get("slots")]
+    parts = []
+    if shared:
+        parts.append("、".join(f"{s['id']} {s['name']}" for s in shared) + "：" +
+                     "、".join(f"{k} {v['name']}" for k, v in lay["slots"].items()))
+    for s in lay["shelves"]:
+        if s.get("slots"):
+            parts.append(f"{s['id']} {s['name']}：" + "、".join(f"{k} {v['name']}" for k, v in s["slots"].items()))
+    return f"貨架代號 + 位置編號（{'；'.join(parts)}），例如 {store_layout.codes(lay)[0]}"
 
 
 def parse_meta(row: dict, barcode: str, existing: Optional[Product], lay: Optional[dict] = None) -> dict:

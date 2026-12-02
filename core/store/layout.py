@@ -28,6 +28,11 @@ core/store/layout.py
 slot_margin_m 的地方。預設每座貨架 4 個位置（兩座都是長邊朝左右，商品擺在長邊）：
     1 左側・後段  2 右側・後段  3 左側・前段  4 右側・前段
 要改分法（例如只用前後兩面），改 config.json 的 store.slots 就好，程式不用動。
+5 前端（端架）：貨架靠門那面正中間（2026-12-02 加）。
+靠牆的位置（2026-12-02 加）：左牆、後牆、右牆當成三座「靠牆貨架」（kind = "wall"），只有朝店內那一面能放，
+所以各自帶自己的 slots（貨架有 slots 就用自己的，沒有才用共用的 store.slots）：
+    WL 左牆 1 前段 2 中段 3 後段   WB 後牆 1 左段 2 中間 3 右段   WR 右牆 1 前段 2 中段 3 後段
+牆邊東西的深度 WALL_DEPTH_M 是設計值，擺好量了再改（rect 的厚度）。
 
 長廊與定位點：
     長廊   鎖住移動方向：推車在長廊裡只能朝店內直走，所以航向就是平面圖的 +y、橫向位置就是長廊中線。
@@ -69,6 +74,8 @@ from typing import Dict, List, Optional, Tuple
 
 from core.angles import wrap_deg
 
+WALL_DEPTH_M = 0.25        # 靠牆擺東西的深度（m，設計值）
+
 DEFAULT_LAYOUT: Dict = {
     "hall": [-2.06, 2.09, 2.45, 5.195],     # x0, x1, y0, y1（m）
     "corridor": [-0.31, 0.31, 0.0, 2.45],
@@ -82,12 +89,23 @@ DEFAULT_LAYOUT: Dict = {
     "shelves": [
         {"id": "L", "name": "左架", "rect": [-1.13, -0.49, 3.065, 4.285]},
         {"id": "R", "name": "右架", "rect": [0.53, 1.17, 3.065, 4.285]},
+        # 外圍ㄇ形：靠牆擺東西的地方（只有朝店內那面能放，各自帶 slots）
+        {"id": "WL", "name": "左牆", "kind": "wall", "rect": [-2.06, -2.06 + WALL_DEPTH_M, 2.45, 5.195 - WALL_DEPTH_M],
+         "slots": {"1": {"name": "前段", "face": "右", "at": 0.2}, "2": {"name": "中段", "face": "右", "at": 0.5},
+                   "3": {"name": "後段", "face": "右", "at": 0.8}}},
+        {"id": "WB", "name": "後牆", "kind": "wall", "rect": [-2.06, 2.09, 5.195 - WALL_DEPTH_M, 5.195],
+         "slots": {"1": {"name": "左段", "face": "前", "at": 0.2}, "2": {"name": "中間", "face": "前", "at": 0.5},
+                   "3": {"name": "右段", "face": "前", "at": 0.8}}},
+        {"id": "WR", "name": "右牆", "kind": "wall", "rect": [2.09 - WALL_DEPTH_M, 2.09, 2.45, 5.195 - WALL_DEPTH_M],
+         "slots": {"1": {"name": "前段", "face": "左", "at": 0.2}, "2": {"name": "中段", "face": "左", "at": 0.5},
+                   "3": {"name": "後段", "face": "左", "at": 0.8}}},
     ],
     "slots": {
         "1": {"name": "左側・後段", "face": "左", "at": 0.75},
         "2": {"name": "右側・後段", "face": "右", "at": 0.75},
         "3": {"name": "左側・前段", "face": "左", "at": 0.25},
         "4": {"name": "右側・前段", "face": "右", "at": 0.25},
+        "5": {"name": "前端（端架）", "face": "前", "at": 0.5},
     },
 }
 
@@ -178,10 +196,16 @@ def validate(lay: Dict) -> None:
             errs.append(f"貨架格式不對：{s!r}")
         elif not (_inside(s["rect"][0::2], hall) and _inside(s["rect"][1::2], hall)):
             errs.append(f"{s['name']} 超出大廳")
-    for k, spec in (lay.get("slots") or {}).items():
-        if not (isinstance(spec, dict) and spec.get("name") and spec.get("face") in _FACES
-                and isinstance(spec.get("at", 0.5), (int, float)) and 0 <= spec.get("at", 0.5) <= 1):
-            errs.append(f"slots.{k} 要是 {{name, face（左/右/前/後）, at（0~1）}}：{spec!r}")
+    groups = [("slots", lay.get("slots") or {})] + [(f"{s.get('name')}.slots", s["slots"])
+                                                   for s in lay.get("shelves") or [] if isinstance(s, dict) and s.get("slots")]
+    for label, slots in groups:
+        for k, spec in slots.items():
+            if not (isinstance(spec, dict) and spec.get("name") and spec.get("face") in _FACES
+                    and isinstance(spec.get("at", 0.5), (int, float)) and 0 <= spec.get("at", 0.5) <= 1):
+                errs.append(f"{label}.{k} 要是 {{name, face（左/右/前/後）, at（0~1）}}：{spec!r}")
+    ids = [s.get("id") for s in lay.get("shelves") or [] if isinstance(s, dict)]
+    if len(ids) != len(set(ids)):
+        errs.append(f"貨架代號重複了：{ids}")
     if not errs:
         for c in codes(lay):
             p = slot_point(lay, c)
@@ -229,8 +253,13 @@ def pose_from_marker(marker: Dict, forward_m: float, lateral_m: float, marker_di
     return (float(marker["x"]) - fwd * c - right * s_, float(marker["y"]) - fwd * s_ + right * c, th)
 
 
+def shelf_slots(lay: Dict, shelf: Dict) -> Dict:
+    """這座貨架的位置：自己有 slots（例如靠牆的只有一面）就用自己的，沒有用共用的 store.slots。"""
+    return shelf.get("slots") or lay["slots"]
+
+
 def codes(lay: Dict) -> List[str]:
-    return [s["id"] + k for s in lay["shelves"] for k in lay["slots"]]
+    return [s["id"] + k for s in lay["shelves"] for k in shelf_slots(lay, s)]
 
 
 def normalize(code: str) -> str:
@@ -243,10 +272,10 @@ def is_valid(lay: Dict, code: str) -> bool:
 
 def _find(lay: Dict, code: str) -> Tuple[Optional[dict], Optional[dict]]:
     code = normalize(code)
-    for s in lay["shelves"]:
+    for s in sorted(lay["shelves"], key=lambda s: -len(s["id"])):     # 長的代號先比（WL1 不會被當成 L…）
         k = code[len(s["id"]):]
-        if code.startswith(s["id"]) and k in lay["slots"]:
-            return s, lay["slots"][k]
+        if code.startswith(s["id"]) and k in shelf_slots(lay, s):
+            return s, shelf_slots(lay, s)[k]
     return None, None
 
 
@@ -289,6 +318,8 @@ def instruction(lay: Dict, code: str) -> str:
         return ""
     cx = (float(s["rect"][0]) + float(s["rect"][1])) / 2
     where = "往左走到" if cx < -0.2 else "往右走到" if cx > 0.2 else "正前方就是"
+    if s.get("kind") == "wall":
+        return f"進門沿長廊直走過{lay['anchor']['name']} → {where}{s['name']} → {spec['name']}"
     face, t = spec["face"], float(spec.get("at", 0.5))
     if face in ("左", "右"):
         part = "靠門那段" if t < 0.5 else "靠後牆那段" if t > 0.5 else "中間"

@@ -39,6 +39,7 @@ from typing import List, Optional
 from core import config
 
 from core.shopping.state_machine import (
+    ALERT_UNSCANNED_WEIGHT_AUTO_RESOLVED,
     CartStateMachine,
     ForceLogoutRequested,
     GateEntryDetected,
@@ -319,11 +320,18 @@ class Bridge:
         member = self.db.get_member(s.member_id)
         return member.name if member else s.member_id
 
-    def _exit_countdown(self) -> Optional[str]:
+    def _exit_deadline(self) -> Optional[float]:
+        """付款後要在幾點（epoch 秒）前離場；前端每秒自己用它倒數（狀態沒變時不會推送畫面）。"""
         s = self.sm.get_session()
         if s.state != STATE_AWAITING_EXIT or s.payment_confirmed_at is None:
             return None
-        remaining = max(0.0, self._exit_timeout_sec - (time.time() - s.payment_confirmed_at))
+        return s.payment_confirmed_at + self._exit_timeout_sec
+
+    def _exit_countdown(self) -> Optional[str]:
+        deadline = self._exit_deadline()
+        if deadline is None:
+            return None
+        remaining = max(0.0, deadline - time.time())
         m, sec = divmod(int(remaining), 60)
         return f"{m:02d}:{sec:02d}"
 
@@ -377,6 +385,7 @@ class Bridge:
             "has_weight_reading": s.current_weight_g is not None,
             "sm_state": s.state,
             "exit_countdown": self._exit_countdown(),
+            "exit_deadline_ms": None if self._exit_deadline() is None else int(self._exit_deadline() * 1000),
             # 精靈做完了、但 BLE 還沒判定推車進入管制區
             "awaiting_gate_entry": self._ui_stage is None and s.state == STATE_LOGGED_IN_OUTSIDE_ZONE,
             "notice": notice,
@@ -1454,6 +1463,10 @@ class Bridge:
             return False
         if new_alert is not None and new_alert.severity != SEVERITY_INFO:
             self._last_error = new_alert.message
+        elif new_alert is not None and new_alert.code == ALERT_UNSCANNED_WEIGHT_AUTO_RESOLVED:
+            # 東西拿出來、重量回到原本：清掉「請補掃／查無資料」的紅字，不然看起來像還卡著
+            self._last_error = None
+            self._notice = "重量已恢復原狀，可以繼續購物"
         return True
 
     @_locked

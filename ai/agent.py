@@ -25,14 +25,13 @@ import functools
 import os
 from typing import Callable, Iterable, List, Optional
 
-# 12-01 在 Pi 上實測（免費金鑰）：2.5 系列 404（已停止提供）、3.x Flash 尖峰時段 503、3.5-flash-lite 正常
+# 12-01 在 Pi 上實測（免費金鑰）：2.5 系列 404（清單上有，這把金鑰卻叫不到）、3.x Flash 尖峰時段 503、3.5-flash-lite 正常
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.1-flash-lite")
+# 12-01 01:39 tools/check_ai_models 實測：工具呼叫通過的正式版只有 Lite 系列；3.5～3.8 Flash 都 503
+DEFAULT_FALLBACK_MODELS = ("gemini-flash-lite-latest", "gemini-3.1-flash-lite")
 DEFAULT_MAX_TOOL_CALLS = 8
 _RETRY_STATUS = [429, 500, 503, 504]
-_LIST_MODELS_CMD = ("python3 -c \"from google import genai; from google.genai import types; "
-                    "c = genai.Client(http_options=types.HttpOptions(api_version='v1beta')); "
-                    "[print(m.name) for m in c.models.list() if 'generateContent' in (m.supported_actions or [])]\"")
+_CHECK_MODELS_CMD = "python3 -m tools.check_ai_models"   # 逐一試打金鑰能用的聊天模型、印出建議設定
 
 SYSTEM_PROMPT = """你是「智慧購物車」上的購物助理，顧客正推著購物車在店裡。用繁體中文回答，口語、簡短（大約 150 字內）。
 
@@ -100,7 +99,7 @@ class ShoppingAgent:
         # 要把 Client 存起來：genai.Client 被回收時（__del__）會關掉底下的連線，
         # 只留 chat 的話下一次送出就是「Cannot send a request, as the client has been closed」
         if self._client is None:
-            # api_version 寫死 v1beta：models.list 列出來的模型是 v1beta 的；3.x 版 SDK 預設改成 v1，清單上的模型會 404
+            # api_version 寫死 v1beta：官方文件的預設、tools/check_ai_models.py 實測用的也是它；3.6.1 版 SDK 實際預設 v1，固定下來才不隨套件版本變
             self._client = genai.Client(api_key=key, http_options=types.HttpOptions(
                 api_version="v1beta", retry_options=types.HttpRetryOptions(attempts=3, initial_delay=1.0, max_delay=8.0,
                                                      http_status_codes=_RETRY_STATUS)))
@@ -145,7 +144,7 @@ class ShoppingAgent:
         if code == 429:
             return f"Gemini 額度暫時用完（429，{models}）；等一分鐘再問，或到 Google AI Studio 看用量"
         if code == 404:
-            return (f"模型 {models} 都不能用（404：{str(exc)[:120]}）。列出可以用的：{_LIST_MODELS_CMD}，"
+            return (f"模型 {models} 都不能用（404：{str(exc)[:120]}）。在專案資料夾跑 {_CHECK_MODELS_CMD} 找能用的，"
                     "再寫進 config.json 的 ai.model")
         if code in (400, 401, 403):
             return f"Gemini 拒絕請求（{code}）：金鑰錯了或沒有權限？{str(exc)[:120]}"

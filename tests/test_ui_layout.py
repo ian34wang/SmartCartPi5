@@ -198,6 +198,17 @@ async def main():
             print("  狀態列：14 頁（離場頁本來就只有「付款完成」）都是系統時鐘（2026年12月1日(二) 01:02，24 小時制）＋「已上電」，不被 DEV／✕ 蓋住  OK")
         else:
             failures.append(f"狀態列時鐘不對：{clk}")
+        # 離場倒數：狀態沒變、後端不推送時，前端照截止時間每秒自己倒數（2026-12-02 現場 bug：停在第一次的數字）
+        await page.evaluate("""() => window.pywebview.api.get_state().then(p => { p.screen = 'exit_confirm';
+            p.sm_state = 'awaiting_exit'; p.exit_countdown = '01:05'; p.exit_deadline_ms = Date.now() + 65500; window.APP.render(p); })""")
+        await page.wait_for_timeout(150)
+        t0 = await page.text_content("#f-exit-timer")
+        await page.wait_for_timeout(2100)
+        t1 = await page.text_content("#f-exit-timer")
+        if t0 == "01:05" and t1 in ("01:03", "01:02"):
+            print(f"  離場倒數：沒有新推送也每秒往下數（{t0} → 2 秒後 {t1}）  OK")
+        else:
+            failures.append(f"離場倒數沒在動：{t0!r} → {t1!r}")
         checks = [
             ("document.querySelector(\"#screen-profile .opt[data-value='1500']\").click()",
              ("set_session_budget", "1500"), "我的：預算選項"),
@@ -312,11 +323,13 @@ async def main():
             print("  導航鍵 → 跳到導航頁：「正在導航到 花生醬」、路線、說明、取消鈕  OK")
         else:
             failures.append(f"導航跳轉不對：{active} {title!r} {route!r} {info!r} cancel_hidden={cancel_hidden}")
-        shelves = await page.evaluate("document.querySelectorAll('#f-nav-map svg rect').length")
-        if shelves == 3:      # 2 座貨架 + 定位點的菱形
-            print("  導航：平面圖畫出 2 座貨架與定位點  OK")
+        shelves = await page.evaluate("""() => [document.querySelectorAll('#f-nav-map svg rect').length,
+            Array.from(document.querySelectorAll('#f-nav-map svg text')).filter(t => /writing-mode/.test(t.getAttribute('style') || ''))
+                 .map(t => t.textContent)]""")
+        if shelves == [6, ["左牆", "右牆"]]:      # 2 座貨架 + 3 面靠牆 + 定位點的菱形；左右牆直書（後牆是橫的）
+            print("  導航：平面圖畫出 2 座貨架、ㄇ形 3 面靠牆（左右牆直書）與定位點  OK")
         else:
-            failures.append(f"平面圖不對：rect={shelves}")
+            failures.append(f"平面圖不對：{shelves}")
         await page.evaluate("window.APP.setPos({x: 0, y: 2.2, status: 'anchored', heading: 90})")
         dot = await page.evaluate("""() => { const d = document.getElementById('f-cart-dot');
             const m = /translate\\(([-\\d.]+),([-\\d.]+)\\)/.exec(d.getAttribute('transform') || '');

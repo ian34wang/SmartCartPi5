@@ -15,6 +15,7 @@ Bridge 上那三個硬體入口方法：
 """
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -185,6 +186,9 @@ check(p["sm_state"] == STATE_LOCKED_FOR_CHECKOUT and p["screen"] == "checkout", 
 p = b7.confirm_payment()
 check(p["sm_state"] == STATE_AWAITING_EXIT and p["screen"] == "exit_confirm", "付款完成", p["sm_state"])
 check(p["exit_countdown"] is not None, "有出場倒數")
+_dl = p["exit_deadline_ms"]
+check(isinstance(_dl, int) and abs(_dl / 1000 - (time.time() + b7._exit_timeout_sec)) < 2,
+      "給前端離場截止時間（ms）：前端每秒自己倒數，狀態沒變也會動", _dl)
 b7.on_gate_crossing("exiting")
 p = b7.get_state()
 check(p["sm_state"] == STATE_UNAUTHENTICATED and p["screen"] == "main", "出場後自動登出回歡迎頁", p["sm_state"])
@@ -786,7 +790,7 @@ try:
     check(False, "全部 404 要報錯")
 except _AE as exc:
     check("404" in str(exc) and "ai.model" in str(exc) and "m1、m2" in str(exc), "全部 404：附原始訊息與怎麼列出能用的模型", str(exc))
-check(_SA([], model="gemini-3.8-flash").models == ["gemini-3.8-flash", "gemini-3.1-flash-lite"], "備用模型去重")
+check(_SA([], model="gemini-3.1-flash-lite").models == ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"], "備用模型去重")
 
 # 結帳：交易紀錄記下折扣
 b24.lock_checkout()
@@ -847,7 +851,7 @@ check(po is not None and po.tags == [] and po.shelf == "" and po.discount_pct ==
 import tools.product_admin as pa  # noqa: E402
 meta = pa.parse_meta({"tags": "花生;大豆", "shelf": "l4", "discount_pct": "30"}, "/3R8T2CX", po)
 check(meta == {"tags": ["花生", "大豆"], "shelf": "L4", "discount_pct": 30.0, "pairs_with": []}, "解析標籤、貨架、折扣", meta)
-for bad in ({"tags": "鹽"}, {"shelf": "B2"}, {"shelf": "M3"}, {"shelf": "L5"}, {"discount_pct": "120"}):
+for bad in ({"tags": "鹽"}, {"shelf": "B2"}, {"shelf": "M3"}, {"shelf": "L6"}, {"shelf": "WL4"}, {"discount_pct": "120"}):
     try:
         pa.parse_meta(bad, "X", None)
         check(False, f"錯誤的值要擋下來：{bad}")
@@ -871,7 +875,12 @@ from core.store import layout as sl  # noqa: E402
 lay = sl.load(TEST_STORE)
 sl.validate(lay)
 check(True, "實際場地平面圖通過檢查")
-check(sl.codes(lay) == ["L1", "L2", "L3", "L4", "R1", "R2", "R3", "R4"], "兩座貨架各 4 個位置", sl.codes(lay))
+check(sl.codes(lay) == ["L1", "L2", "L3", "L4", "L5", "R1", "R2", "R3", "R4", "R5", "WL1", "WL2", "WL3", "WB1", "WB2", "WB3", "WR1", "WR2", "WR3"],
+      "兩座貨架各 5 個位置（含端架）＋ㄇ形 3 面靠牆各 3 個（只有朝店內那面）", sl.codes(lay))
+check(sl.describe(lay, "WL1") == "左牆・前段" and sl.slot_point(lay, "WB2") == (0.015, 4.645) and sl.describe(lay, "L5") == "左架・前端（端架）"
+      and sl.instruction(lay, "WR3").endswith("往右走到右牆 → 後段") and not sl.is_valid(lay, "WL5"),
+      "靠牆位置：代碼、停車點（牆面往內 0.25 + 0.3 m）、說明；靠牆的用自己的位置、不套共用的 1~5", (sl.slot_point(lay, "WB2"), sl.instruction(lay, "WR3")))
+check(all(sl.route(lay, c) for c in sl.codes(lay)), "19 個位置都規劃得出路線")
 check(sl.describe(lay, "l3") == "左架・左側・前段", "代碼 → 中文位置", sl.describe(lay, "l3"))
 check(sl.slot_point(lay, "L1") == (-1.43, 3.98) and sl.slot_point(lay, "R4") == (1.47, 3.37),
       "停車點：貨架那一面往外 0.3 m、沿長邊 3/4 與 1/4", (sl.slot_point(lay, "L1"), sl.slot_point(lay, "R4")))
@@ -1274,6 +1283,38 @@ last = b32.sm.get_alerts()[-1]
 check(last.code == "exit_without_checkout" and last.severity == "critical", "發出沒結帳出場的 CRITICAL 警告",
       (last.code, last.severity))
 
+print("\n[32b] 等補掃時掃到沒建檔的條碼：不能卡死（2026-12-02 現場 bug）")
+b32b = new_bridge()
+to_shopping(b32b)
+b32b.on_weight_sample(0.0)
+b32b.on_weight_sample(250.0)                      # 放進沒建檔的東西 → 等補掃
+s32 = b32b.sm.get_session()
+check(s32.state == "awaiting_item_scan" and s32.unscanned_baseline_g == 0.0, "放進去沒掃碼 → 等補掃", (s32.state, s32.unscanned_baseline_g))
+b32b.on_hardware_barcode("4710000000000")         # 補掃：查無資料
+p = b32b.get_state()
+s32 = b32b.sm.get_session()
+check(s32.state == "awaiting_item_scan" and s32.unscanned_baseline_g == 0.0 and s32.unscanned_change_started_at is not None,
+      "查無資料：還在等補掃，基準重量與計時都保留（以前會被清掉）", (s32.state, s32.unscanned_baseline_g, s32.unscanned_change_started_at))
+check("沒有建檔" in (p["last_error"] or "") and "拿出來" in p["last_error"], "提示：沒有建檔、請拿出來", p["last_error"])
+b32b.on_weight_sample(0.0)                        # 拿出來
+check(b32b.sm.get_session().state == "shopping", "拿出來 → 自動解除回購物（以前卡在等補掃）", b32b.sm.get_session().state)
+p = b32b.get_state()
+check(p["last_error"] is None and "恢復" in (p["notice"] or ""), "解除後清掉紅字、提示可以繼續購物（不然看起來像還卡著）", (p["last_error"], p["notice"]))
+try:
+    b32b.on_hardware_barcode("4710018001234")     # 再掃一件正常商品（測試資料庫的豆漿）
+    ok_scan = b32b.sm.get_session().state == "awaiting_weight_increase"
+except Exception as exc:  # noqa: BLE001
+    ok_scan = exc
+check(ok_scan is True, "之後掃正常商品照常（以前每掃一次都丟例外 → 畫面沒反應）", ok_scan)
+b32c = new_bridge()
+to_shopping(b32c)
+b32c.on_weight_sample(0.0)
+b32c.on_weight_sample(250.0)
+b32c.on_hardware_barcode("4710000000000")
+b32c.sm.process_event(TimeoutTick(now=time.time() + 60))
+check(b32c.sm.get_session().state == "weight_mismatch_error", "沒拿出來：照樣逾時進秤重異常、找店員（以前永遠不逾時）",
+      b32c.sm.get_session().state)
+
 print("\n[33] 前端看得到的 API 只有 JsApi 列出的方法（db、sm 不會被 pywebview 展開）")
 from ui.bridge import JsApi  # noqa: E402
 api_names = {n for n in dir(JsApi(new_bridge())) if not n.startswith("_")}
@@ -1401,7 +1442,7 @@ check([x["barcode"] for x in b36.search_products("咖啡因")["results"]] == ["T
 check([x["barcode"] for x in b36.search_products("綠茶 咖啡因")["results"]] == ["TEA"], "搜尋：多個關鍵字要全部符合")
 check(b36.search_products("綠茶 牛奶")["results"] == [], "搜尋：有一個關鍵字對不上就不列")
 check([x["barcode"] for x in b36.search_products("", "L")["results"]] == ["MILK"], "搜尋：只看左架")
-check([x["id"] for x in r["scopes"]] == ["", "L", "R", "sale"], "搜尋範圍：全部／左架／右架／特價", r["scopes"])
+check([x["id"] for x in r["scopes"]] == ["", "L", "R", "WL", "WB", "WR", "sale"], "搜尋範圍：全部／左架／右架／左牆／後牆／右牆／特價", r["scopes"])
 check("4710018001234" in [x["barcode"] for x in b36.search_products("4710018")["results"]], "搜尋：條碼也搜得到")
 d = b36.product_detail("TEA")
 check(d["list"] == {"wanted": 2, "fulfilled": 0, "remaining": 2} and d["tags"] == ["咖啡因"] and d["weight_g"] == 600,
